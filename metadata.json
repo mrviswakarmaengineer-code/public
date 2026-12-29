@@ -1,0 +1,6 @@
+{
+  "name": "EXAM ARENA",
+  "description": "Competitive examination practice platform for Grade 6 and Grade 9 students inspired by JEE Main, JEE Advanced, and Mathematics, Science, and Logical Reasoning Olympiads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

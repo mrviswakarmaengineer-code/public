@@ -1,0 +1,66 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-navy-950: #0A1B2E;
+  --color-navy-900: #102A43;
+  --color-navy-800: #163A5C;
+  --color-navy-700: #1E4B76;
+  --color-ink: #172B4D;
+  --color-canvas: #F4F7FB;
+  --color-brand: #2563EB;
+  --color-brand-hover: #1D4ED8;
+  --color-success: #16A34A;
+  --color-error: #DC2626;
+  --color-review: #9333EA;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: #172B4D;
+    background-color: #F4F7FB;
+    scroll-behavior: smooth;
+    overflow-x: clip;
+  }
+
+  body {
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    font-family: var(--font-display);
+    color: #102A43;
+    text-wrap: balance;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.katex-display {
+  margin: 0.75rem 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25rem 0;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}
