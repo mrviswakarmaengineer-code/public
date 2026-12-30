@@ -117,7 +117,14 @@ studentRouter.get('/exams', optionalAuth, async (req: AuthRequest, res) => {
     const searchParam = typeof req.query['search'] === 'string' ? req.query['search'].trim().toLowerCase() : '';
 
     const conditions = [eq(exams.isPublished, true), eq(exams.isCustomGenerated, false)];
-    if (gradeParam && [6, 9, 11, 12].includes(gradeParam)) conditions.push(eq(exams.grade, gradeParam));
+    if (gradeParam && [6, 9, 11, 12].includes(gradeParam)) {
+      conditions.push(eq(exams.grade, gradeParam));
+      if (gradeParam === 6 || gradeParam === 9) {
+        conditions.push(inArray(exams.category, ['dav_olympiad', 'olympiad']));
+      } else {
+        conditions.push(inArray(exams.category, ['jee_main', 'jee_advanced']));
+      }
+    }
     if (categoryParam && ['dav_olympiad', 'jee_main', 'jee_advanced', 'olympiad'].includes(categoryParam)) {
       conditions.push(eq(exams.category, categoryParam));
     }

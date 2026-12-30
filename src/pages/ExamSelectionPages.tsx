@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertCircle, ArrowRight, CheckCircle2, Clock, FileText, Search } from 'lucide-react';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertCircle, ArrowRight, CheckCircle2, Clock, FileText } from 'lucide-react';
 import { AppShell } from '../components/AppShell';
 import { MonitoringNotice } from '../components/MonitoringNotice';
 import { PublicLayout } from '../components/PublicLayout';
@@ -16,107 +16,245 @@ import {
   type MonitoringPolicy,
 } from '../types';
 
+const LEVEL_STORAGE_KEY = 'exam_arena_selected_level';
+const GRADE_STORAGE_KEY = 'exam_arena_selected_grade';
+
+type SelectedLevel = 'school' | 'intermediate';
+type SelectedGrade = 6 | 9 | 11 | 12;
+
+function parseValidGrade(raw: string | null): SelectedGrade | null {
+  const num = Number(raw);
+  if (num === 6 || num === 9 || num === 11 || num === 12) return num;
+  return null;
+}
+
+function levelForGrade(grade: SelectedGrade): SelectedLevel {
+  return grade === 11 || grade === 12 ? 'intermediate' : 'school';
+}
+
+function gradeLabel(grade: SelectedGrade): string {
+  return grade === 11 || grade === 12 ? `Class ${grade}` : `Grade ${grade}`;
+}
+
 export const SelectGradePage: React.FC = () => {
   const { profile, refreshProfile } = useAuth();
+  const [params] = useSearchParams();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
 
-  const chooseGrade = async (grade: 6 | 9) => {
+  const paramLevel = params.get('level');
+  const storedLevel = typeof window !== 'undefined' ? sessionStorage.getItem(LEVEL_STORAGE_KEY) : null;
+  const level: SelectedLevel =
+    paramLevel === 'intermediate'
+      ? 'intermediate'
+      : paramLevel === 'school'
+        ? 'school'
+        : storedLevel === 'intermediate'
+          ? 'intermediate'
+          : 'school';
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(LEVEL_STORAGE_KEY, level);
+    } catch {
+      // ignore storage errors
+    }
+  }, [level]);
+
+  const chooseGrade = async (grade: SelectedGrade) => {
     setBusy(true);
     try {
-      await authFetch('/api/me', {
-        method: 'PATCH',
-        body: JSON.stringify({ grade }),
-      });
-      await refreshProfile();
-      navigate(`/exams/select-category?grade=${grade}`);
+      try {
+        sessionStorage.setItem(LEVEL_STORAGE_KEY, levelForGrade(grade));
+        sessionStorage.setItem(GRADE_STORAGE_KEY, String(grade));
+      } catch {
+        // ignore storage errors
+      }
+      if (profile && (grade === 6 || grade === 9)) {
+        try {
+          await authFetch('/api/me', {
+            method: 'PATCH',
+            body: JSON.stringify({ grade }),
+          });
+          await refreshProfile();
+        } catch {
+          // keep navigation working even if profile sync fails
+        }
+      }
+      navigate(`/exams?level=${levelForGrade(grade)}&grade=${grade}`);
     } finally {
       setBusy(false);
     }
   };
 
-  return (
-    <AppShell mode="student" title="Select Your Grade" subtitle="Choose your academic track for tailored examinations">
-      <div className="max-w-3xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-6 py-4">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => chooseGrade(6)}
-          className={`text-left bg-white rounded-xl border p-7 transition-colors space-y-3 hover:border-[#2563EB] ${
-            profile?.grade === 6 ? 'border-[#2563EB] ring-1 ring-[#2563EB]' : 'border-slate-200'
-          }`}
-        >
-          <p className="text-xs font-medium text-[#2563EB]">Foundation Track</p>
-          <h2 className="font-display text-2xl font-bold text-[#102A43]">Grade 6</h2>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            Age-appropriate JEE Main-style Foundation, JEE Advanced-style Foundation, Mathematics, Science, and Logical Reasoning Olympiads.
-          </p>
-          <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#102A43] pt-2">
-            <span>Continue as Grade 6</span>
-            <ArrowRight className="w-4 h-4" />
-          </span>
-        </button>
+  const options: Array<{ grade: SelectedGrade; heading: string; track: string; description: string }> =
+    level === 'intermediate'
+      ? [
+          {
+            grade: 11,
+            heading: 'Class 11',
+            track: 'JEE Main & JEE Advanced',
+            description: 'Published JEE Main and JEE Advanced examinations for Class 11.',
+          },
+          {
+            grade: 12,
+            heading: 'Class 12',
+            track: 'JEE Main & JEE Advanced',
+            description: 'Published JEE Main and JEE Advanced examinations for Class 12.',
+          },
+        ]
+      : [
+          {
+            grade: 6,
+            heading: 'Grade 6',
+            track: 'Olympiad',
+            description: 'Published DAV Olympiad and other Olympiad examinations for Grade 6.',
+          },
+          {
+            grade: 9,
+            heading: 'Grade 9',
+            track: 'Olympiad',
+            description: 'Published DAV Olympiad and other Olympiad examinations for Grade 9.',
+          },
+        ];
 
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => chooseGrade(9)}
-          className={`text-left bg-white rounded-xl border p-7 transition-colors space-y-3 hover:border-[#2563EB] ${
-            profile?.grade === 9 ? 'border-[#2563EB] ring-1 ring-[#2563EB]' : 'border-slate-200'
-          }`}
-        >
-          <p className="text-xs font-medium text-[#2563EB]">Senior Foundation Track</p>
-          <h2 className="font-display text-2xl font-bold text-[#102A43]">Grade 9</h2>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            Analytical JEE Main-style, JEE Advanced-style, Mathematics, Science, and Logical Reasoning Olympiad mock tests with realistic marking schemes.
+  const isSchool = level === 'school';
+  const otherLevel: SelectedLevel = isSchool ? 'intermediate' : 'school';
+
+  const inner = (
+    <div className="max-w-3xl mx-auto py-4 space-y-6">
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div>
+          <p className="text-xs font-semibold tracking-wide text-[#2563EB] uppercase">
+            {isSchool ? 'School Students' : 'Intermediate Students'}
           </p>
-          <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#102A43] pt-2">
-            <span>Continue as Grade 9</span>
-            <ArrowRight className="w-4 h-4" />
-          </span>
-        </button>
+          <p className="text-sm text-slate-600 mt-1">
+            {isSchool
+              ? 'Select Grade 6 or Grade 9 to view matching Olympiad examinations.'
+              : 'Select Class 11 or Class 12 to view matching JEE examinations.'}
+          </p>
+        </div>
+        <Link
+          to={`/exams/select-grade?level=${otherLevel}`}
+          className="text-sm font-medium text-[#2563EB] hover:underline whitespace-nowrap"
+        >
+          Switch to {isSchool ? 'Intermediate' : 'School'}
+        </Link>
       </div>
-    </AppShell>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {options.map((opt) => {
+          const isCurrent = profile?.grade === opt.grade;
+          return (
+            <button
+              key={opt.grade}
+              type="button"
+              disabled={busy}
+              onClick={() => chooseGrade(opt.grade)}
+              className={`text-left bg-white rounded-lg border p-7 transition-colors space-y-3 hover:border-[#2563EB] disabled:opacity-60 ${
+                isCurrent ? 'border-[#2563EB] ring-1 ring-[#2563EB]' : 'border-slate-200'
+              }`}
+            >
+              <p className="text-xs font-medium text-[#2563EB]">{opt.track}</p>
+              <h2 className="font-display text-2xl font-bold text-[#102A43]">{opt.heading}</h2>
+              <p className="text-sm text-slate-600 leading-relaxed">{opt.description}</p>
+              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#102A43] pt-2">
+                <span>View {opt.heading} Examinations</span>
+                <ArrowRight className="w-4 h-4" />
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  if (profile) {
+    return (
+      <AppShell
+        mode="student"
+        title={isSchool ? 'Select Your Grade' : 'Select Your Class'}
+        subtitle={
+          isSchool
+            ? 'School Students — Olympiad Examinations'
+            : 'Intermediate Students — JEE Main & JEE Advanced'
+        }
+      >
+        {inner}
+      </AppShell>
+    );
+  }
+
+  return (
+    <PublicLayout>
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#102A43] mb-2">
+          {isSchool ? 'Select Your Grade' : 'Select Your Class'}
+        </h1>
+        {inner}
+      </div>
+    </PublicLayout>
   );
 };
 
 export const SelectCategoryPage: React.FC = () => {
   const [params] = useSearchParams();
   const { profile } = useAuth();
-  const grade = Number(params.get('grade')) === 6 ? 6 : Number(params.get('grade')) === 9 ? 9 : profile?.grade || 9;
+  const paramGrade = Number(params.get('grade'));
+  const grade =
+    paramGrade === 6 || paramGrade === 9 || paramGrade === 11 || paramGrade === 12
+      ? paramGrade
+      : profile?.grade || 9;
+  const isIntermediate = grade === 11 || grade === 12;
 
-  const cards: Array<{ key: ExamCategory; title: string; subjects: string; description: string }> = [
-    {
-      key: 'jee_main',
-      title: 'JEE Main-Style Foundation',
-      subjects: 'Physics · Chemistry · Mathematics',
-      description: 'Single-correct MCQs and numerical-answer questions following timed section patterns.',
-    },
-    {
-      key: 'jee_advanced',
-      title: 'JEE Advanced-Style Foundation',
-      subjects: 'Physics · Chemistry · Mathematics',
-      description: 'Multiple-correct MCQs and rigorous multi-concept problems with negative marking.',
-    },
-    {
-      key: 'olympiad',
-      title: 'Olympiad Practice',
-      subjects: 'Mathematics · Science · Logical Reasoning',
-      description: 'Creative non-routine puzzles, conceptual science, and deductive reasoning challenges.',
-    },
-  ];
+  const cards: Array<{ key: ExamCategory; title: string; subjects: string; description: string }> = isIntermediate
+    ? [
+        {
+          key: 'jee_main',
+          title: 'JEE Main',
+          subjects: 'Physics · Chemistry · Mathematics',
+          description: 'Single-correct MCQs and numerical-answer questions following timed JEE Main patterns.',
+        },
+        {
+          key: 'jee_advanced',
+          title: 'JEE Advanced',
+          subjects: 'Physics · Chemistry · Mathematics',
+          description: 'Multiple-correct MCQs and rigorous multi-concept problems with negative marking.',
+        },
+      ]
+    : [
+        {
+          key: 'dav_olympiad',
+          title: 'DAV Olympiad',
+          subjects: 'Mathematics · Science · Logical Reasoning',
+          description: 'Structured mock tests aligned with the published DAV Olympiad syllabus.',
+        },
+        {
+          key: 'olympiad',
+          title: 'Other Olympiads',
+          subjects: 'Mathematics · Science · Logical Reasoning',
+          description: 'Non-routine puzzles, conceptual science, and deductive reasoning challenges.',
+        },
+      ];
 
   const inner = (
     <div className="space-y-6">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <p className="text-sm text-slate-600">
-          Showing examination categories for <strong className="text-[#102A43]">Grade {grade}</strong>.
+          Showing {isIntermediate ? 'JEE' : 'Olympiad'} categories for{' '}
+          <strong className="text-[#102A43]">
+            {isIntermediate ? `Class ${grade}` : `Grade ${grade}`}
+          </strong>
+          .
         </p>
-        <Link to="/exams/select-grade" className="text-sm font-semibold text-[#2563EB] hover:underline">
+        <Link
+          to={`/exams/select-grade?level=${isIntermediate ? 'intermediate' : 'school'}`}
+          className="text-sm font-semibold text-[#2563EB] hover:underline"
+        >
           Change Grade
         </Link>
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {cards.map((c) => (
           <div
             key={c.key}
@@ -129,20 +267,20 @@ export const SelectCategoryPage: React.FC = () => {
             </div>
             <div className="space-y-2 pt-3 border-t border-slate-100">
               <Link
-                to={`/exams?grade=${grade}&category=${c.key}&examType=full_mock`}
+                to={`/exams?level=${isIntermediate ? 'intermediate' : 'school'}&grade=${grade}&category=${c.key}&examType=full_mock`}
                 className="block w-full text-center py-2.5 px-4 text-sm font-semibold text-white bg-[#102A43] hover:bg-[#163A5C] rounded-lg transition-colors"
               >
                 Full Mock Tests
               </Link>
               <div className="grid grid-cols-2 gap-2">
                 <Link
-                  to={`/exams?grade=${grade}&category=${c.key}&examType=chapter_wise`}
+                  to={`/exams?level=${isIntermediate ? 'intermediate' : 'school'}&grade=${grade}&category=${c.key}&examType=chapter_wise`}
                   className="text-center py-2 px-2 text-xs font-medium text-[#172B4D] bg-[#F4F7FB] hover:bg-slate-200/70 rounded-lg"
                 >
                   Chapter-wise
                 </Link>
                 <Link
-                  to={`/exams?grade=${grade}&category=${c.key}&examType=topic_wise`}
+                  to={`/exams?level=${isIntermediate ? 'intermediate' : 'school'}&grade=${grade}&category=${c.key}&examType=topic_wise`}
                   className="text-center py-2 px-2 text-xs font-medium text-[#172B4D] bg-[#F4F7FB] hover:bg-slate-200/70 rounded-lg"
                 >
                   Topic-wise
@@ -176,22 +314,49 @@ export const SelectCategoryPage: React.FC = () => {
 
 export const ExamsCatalogPage: React.FC = () => {
   const { profile } = useAuth();
-  const [params, setParams] = useSearchParams();
-  const [grade, setGrade] = useState<string>(params.get('grade') || '');
-  const [category, setCategory] = useState<string>(params.get('category') || '');
-  const [examType, setExamType] = useState<string>(params.get('examType') || '');
-  const [search, setSearch] = useState('');
+  const [params] = useSearchParams();
+
+  const urlGrade = parseValidGrade(params.get('grade'));
+  const urlLevel = params.get('level');
+  const rawCategory = params.get('category') || '';
+  const rawExamType = params.get('examType') || '';
+
+  const fallbackLevel: SelectedLevel =
+    urlLevel === 'intermediate' ? 'intermediate' : 'school';
+
+  // If no valid grade is present in the URL, route straight to grade selection
+  // so multiple grades are never mixed together in the catalog.
+  const selectedGrade = urlGrade;
+  const selectedLevel: SelectedLevel = selectedGrade ? levelForGrade(selectedGrade) : fallbackLevel;
+  const allowedCategories: ExamCategory[] =
+    selectedLevel === 'intermediate'
+      ? ['jee_main', 'jee_advanced']
+      : ['dav_olympiad', 'olympiad'];
+  const selectedCategory = allowedCategories.includes(rawCategory as ExamCategory)
+    ? (rawCategory as ExamCategory)
+    : '';
+  const selectedExamType = ['full_mock', 'chapter_wise', 'topic_wise', 'previous_paper'].includes(rawExamType)
+    ? rawExamType
+    : '';
+
   const [exams, setExams] = useState<ExamSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!selectedGrade) return;
+
+    try {
+      sessionStorage.setItem(LEVEL_STORAGE_KEY, selectedLevel);
+      sessionStorage.setItem(GRADE_STORAGE_KEY, String(selectedGrade));
+    } catch {
+      // ignore storage errors
+    }
+
     const q = new URLSearchParams();
-    if (grade) q.set('grade', grade);
-    if (category) q.set('category', category);
-    if (examType) q.set('examType', examType);
-    if (search.trim()) q.set('search', search.trim());
-    setParams(q, { replace: true });
+    q.set('grade', String(selectedGrade));
+    if (selectedCategory) q.set('category', selectedCategory);
+    if (selectedExamType) q.set('examType', selectedExamType);
 
     let active = true;
     setLoading(true);
@@ -201,10 +366,14 @@ export const ExamsCatalogPage: React.FC = () => {
         return res.json();
       })
       .then((d) => {
-        if (active) {
-          setExams(d.exams || []);
-          setError(null);
-        }
+        if (!active) return;
+        const rows = ((d.exams || []) as ExamSummary[]).filter(
+          (ex) =>
+            ex.grade === selectedGrade &&
+            allowedCategories.includes(ex.category)
+        );
+        setExams(rows);
+        setError(null);
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : 'Load failed.');
@@ -212,107 +381,79 @@ export const ExamsCatalogPage: React.FC = () => {
       .finally(() => {
         if (active) setLoading(false);
       });
+
     return () => {
       active = false;
     };
-  }, [grade, category, examType, search, setParams]);
+  }, [selectedGrade, selectedLevel, selectedCategory, selectedExamType]);
+
+  if (!selectedGrade) {
+    return <Navigate to={`/exams/select-grade?level=${fallbackLevel}`} replace />;
+  }
+
+  const label = gradeLabel(selectedGrade);
+  const trackHeading = selectedCategory
+    ? `${CATEGORY_LABELS[selectedCategory].toUpperCase()} – ${label.toUpperCase()}`
+    : selectedLevel === 'intermediate'
+      ? `JEE – ${label.toUpperCase()}`
+      : `OLYMPIAD – ${label.toUpperCase()}`;
+
+  const changeGradeLink = (
+    <Link
+      to={`/exams/select-grade?level=${selectedLevel}`}
+      className="text-sm font-medium text-[#2563EB] hover:underline whitespace-nowrap"
+    >
+      Change Grade
+    </Link>
+  );
 
   const content = (
     <div className="space-y-6">
-      {/* Filters */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search examinations..."
-            className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
-          />
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+        <div>
+          <p className="text-xs font-semibold tracking-wide text-[#2563EB] uppercase">
+            {trackHeading}
+          </p>
+          <p className="text-sm text-slate-600 mt-1">
+            Available examinations
+          </p>
         </div>
-        <select
-          value={grade}
-          onChange={(e) => setGrade(e.target.value)}
-          aria-label="Filter by grade"
-          className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
-        >
-          <option value="">All Grades</option>
-          <option value="6">Grade 6</option>
-          <option value="9">Grade 9</option>
-        </select>
-        <select
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-          aria-label="Filter by category"
-          className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
-        >
-          <option value="">All Categories</option>
-          <option value="jee_main">JEE Main-Style</option>
-          <option value="jee_advanced">JEE Advanced-Style</option>
-          <option value="olympiad">Olympiad</option>
-        </select>
-        <select
-          value={examType}
-          onChange={(e) => setExamType(e.target.value)}
-          aria-label="Filter by format"
-          className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
-        >
-          <option value="">All Formats</option>
-          <option value="full_mock">Full Mock Test</option>
-          <option value="chapter_wise">Chapter-wise Practice</option>
-          <option value="topic_wise">Topic-wise Practice</option>
-          <option value="previous_paper">Previous Question Paper</option>
-        </select>
+        {changeGradeLink}
       </div>
 
       {error && (
-        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-[#DC2626] flex items-center gap-2">
-          <AlertCircle className="w-4 h-4" />
+        <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-sm text-[#DC2626] flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {[1, 2, 3].map((k) => (
-            <div key={k} className="h-52 bg-white rounded-xl border border-slate-200 animate-pulse" />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          {[1, 2].map((k) => (
+            <div key={k} className="h-44 bg-white rounded-lg border border-slate-200 animate-pulse" />
           ))}
         </div>
       ) : exams.length === 0 ? (
-        <div className="bg-white rounded-xl border border-slate-200 p-10 text-center space-y-2">
-          <p className="font-display text-lg font-bold text-[#102A43]">No examinations match these filters</p>
-          <p className="text-sm text-slate-500">Try clearing filters or selecting another grade track.</p>
-          <button
-            type="button"
-            onClick={() => {
-              setGrade('');
-              setCategory('');
-              setExamType('');
-              setSearch('');
-            }}
-            className="mt-2 px-4 py-2 text-sm font-semibold text-[#2563EB] hover:underline"
-          >
-            Reset Filters
-          </button>
+        <div className="bg-white rounded-lg border border-slate-200 p-8 sm:p-10 text-center space-y-2">
+          <p className="text-sm sm:text-base text-[#102A43]">
+            No examinations are currently available for this grade. Please check again later.
+          </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {exams.map((ex) => (
             <div
               key={ex.id}
-              className="bg-white rounded-xl border border-slate-200 p-6 flex flex-col justify-between space-y-5"
+              className="bg-white rounded-lg border border-slate-200 p-6 flex flex-col justify-between gap-5"
             >
-              <div className="space-y-2">
-                <p className="text-xs text-slate-500">
-                  Grade {ex.grade} · {CATEGORY_LABELS[ex.category]} · {EXAM_TYPE_LABELS[ex.examType as ExamType]}
+              <div className="space-y-1.5">
+                <p className="text-xs font-medium text-slate-500">
+                  {gradeLabel(selectedGrade)} · {CATEGORY_LABELS[ex.category]}
                 </p>
                 <h2 className="font-display text-lg font-bold text-[#102A43] leading-snug">
                   {ex.title}
                 </h2>
-                {ex.description && (
-                  <p className="text-sm text-slate-600 line-clamp-2 leading-relaxed">{ex.description}</p>
-                )}
               </div>
 
               <div className="space-y-4 pt-4 border-t border-slate-100">
@@ -325,7 +466,7 @@ export const ExamsCatalogPage: React.FC = () => {
                   </div>
                   <div>
                     <p className="font-mono text-sm font-semibold text-[#102A43] tabular-nums">
-                      {ex.durationMinutes}m
+                      {ex.durationMinutes} min
                     </p>
                     <p className="text-[11px] text-slate-500">Duration</p>
                   </div>
@@ -333,14 +474,14 @@ export const ExamsCatalogPage: React.FC = () => {
                     <p className="font-mono text-sm font-semibold text-[#102A43] tabular-nums">
                       {ex.totalMarks}
                     </p>
-                    <p className="text-[11px] text-slate-500">Marks</p>
+                    <p className="text-[11px] text-slate-500">Total Marks</p>
                   </div>
                 </div>
                 <Link
                   to={`/exams/instructions?examId=${ex.id}`}
-                  className="block w-full text-center py-2.5 px-4 text-sm font-semibold text-white bg-[#102A43] hover:bg-[#163A5C] rounded-lg transition-colors"
+                  className="block w-full text-center py-2.5 px-4 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-md transition-colors"
                 >
-                  View Instructions &amp; Start
+                  Start Examination
                 </Link>
               </div>
             </div>
@@ -354,12 +495,16 @@ export const ExamsCatalogPage: React.FC = () => {
     return (
       <AppShell
         mode="student"
-        title="Available Examinations"
-        subtitle="Browse full mocks, chapter drills, and previous paper practice"
+        title={`${label} Examinations`}
+        subtitle={
+          selectedLevel === 'intermediate'
+            ? 'JEE Main & JEE Advanced'
+            : 'Olympiad Examinations'
+        }
         actions={
           <Link
-            to="/exams/configure"
-            className="inline-flex items-center px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg whitespace-nowrap"
+            to={`/exams/configure?level=${selectedLevel}`}
+            className="inline-flex items-center px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#102A43] bg-white border border-slate-200 hover:bg-slate-50 rounded-md whitespace-nowrap"
           >
             Create Custom Exam
           </Link>
@@ -371,11 +516,10 @@ export const ExamsCatalogPage: React.FC = () => {
   }
   return (
     <PublicLayout>
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-        <div className="mb-8">
-          <h1 className="font-display text-3xl font-bold text-[#102A43]">Examination Catalog</h1>
-          <p className="mt-2 text-slate-600">Preview published mock tests and sign in to begin your timed CBT session.</p>
-        </div>
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#102A43] mb-6">
+          {label} Examinations
+        </h1>
         {content}
       </div>
     </PublicLayout>

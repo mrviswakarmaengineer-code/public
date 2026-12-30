@@ -47,8 +47,9 @@ export default function App() {
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
 
-          {/* Publicly browsable catalog & category flow */}
+          {/* Publicly browsable catalog & grade/category flow */}
           <Route path="/exams" element={<ExamsCatalogPage />} />
+          <Route path="/exams/select-grade" element={<SelectGradePage />} />
           <Route path="/exams/select-category" element={<SelectCategoryPage />} />
 
           {/* Authenticated Student Routes */}
@@ -57,14 +58,6 @@ export default function App() {
             element={
               <RequireAuth>
                 <DashboardPage />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/exams/select-grade"
-            element={
-              <RequireAuth>
-                <SelectGradePage />
               </RequireAuth>
             }
           />

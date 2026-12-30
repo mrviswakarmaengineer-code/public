@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -22,6 +22,9 @@ import {
 
 export const StudentExamConfigPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialLevel: AcademicLevel =
+    searchParams.get('level') === 'intermediate' ? 'intermediate' : 'school';
 
   const [pathways, setPathways] = useState<PublishedPathway[]>([]);
   const [loading, setLoading] = useState(true);
@@ -29,7 +32,7 @@ export const StudentExamConfigPage: React.FC = () => {
 
   // 6-step configuration state
   const [step, setStep] = useState<number>(1);
-  const [academicLevel, setAcademicLevel] = useState<AcademicLevel>('school');
+  const [academicLevel, setAcademicLevel] = useState<AcademicLevel>(initialLevel);
   const [grade, setGrade] = useState<GradeValue | null>(null);
   const [category, setCategory] = useState<ExamCategory | null>(null);
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<number[]>([]);
@@ -316,7 +319,7 @@ export const StudentExamConfigPage: React.FC = () => {
                       {
                         key: 'school' as const,
                         title: 'School Level',
-                        desc: 'Grade 6 and Grade 9 competitive foundation and Olympiad pathways.',
+                        desc: 'Grade 6 and Grade 9 Olympiad pathways (DAV Olympiad and other Olympiads).',
                       },
                       {
                         key: 'intermediate' as const,

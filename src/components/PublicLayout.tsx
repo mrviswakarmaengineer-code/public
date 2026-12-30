@@ -10,9 +10,6 @@ export const PublicLayout: React.FC<{ children: React.ReactNode }> = ({ children
   const location = useLocation();
 
   const navLinks = [
-    { label: 'Categories', to: '/categories' },
-    { label: 'Features', to: '/features' },
-    { label: 'About', to: '/about' },
     { label: 'Sign In', to: profile ? '/dashboard' : '/login' },
   ];
 

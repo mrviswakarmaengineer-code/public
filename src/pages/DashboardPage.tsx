@@ -195,7 +195,7 @@ export const DashboardPage: React.FC = () => {
             Create Custom Exam
           </Link>
           <Link
-            to={profile?.grade ? '/exams' : '/exams/select-grade'}
+            to={profile?.grade ? `/exams?level=school&grade=${profile.grade}` : '/exams/select-grade?level=school'}
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
           >
             <PlayCircle className="w-4 h-4" />

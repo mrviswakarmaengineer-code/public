@@ -35,7 +35,7 @@ export const CategoriesPage: React.FC = () => {
     };
   }, [grade]);
 
-  const categories: ExamCategory[] = ['jee_main', 'jee_advanced', 'olympiad'];
+  const categories: ExamCategory[] = ['olympiad', 'dav_olympiad'];
 
   return (
     <PublicLayout>
@@ -46,7 +46,7 @@ export const CategoriesPage: React.FC = () => {
               Examination Categories
             </h1>
             <p className="mt-2 text-slate-600">
-              Browse Grade 6 and Grade 9 subjects and chapters across our three competitive practice tracks.
+              Grade 6 and Grade 9 focus on Olympiad preparation. JEE Main and JEE Advanced are for Intermediate students (Class 11 and Class 12).
             </p>
           </div>
           <div className="inline-flex items-center p-1 bg-white border border-slate-200 rounded-lg shrink-0 self-start">

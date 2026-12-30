@@ -893,7 +893,7 @@ studentSyllabusRouter.get('/published', async (_req, res) => {
     await ensureCurriculumSeeded();
     await ensureSyllabusInitialized();
 
-    const publishedSyllabi = await db
+    const rawPublishedSyllabi = await db
       .select({
         id: syllabi.id,
         academicLevel: syllabi.academicLevel,
@@ -906,6 +906,17 @@ studentSyllabusRouter.get('/published', async (_req, res) => {
       .from(syllabi)
       .where(eq(syllabi.isPublished, true))
       .orderBy(asc(syllabi.academicLevel), asc(syllabi.grade), asc(syllabi.category));
+
+    // Enforce domain rule: Olympiad is for Grade 6 & 9 (school); JEE is for Class 11 & 12 (intermediate)
+    const publishedSyllabi = rawPublishedSyllabi.filter((s) => {
+      if (s.academicLevel === 'school') {
+        return (s.grade === 6 || s.grade === 9) && (s.category === 'olympiad' || s.category === 'dav_olympiad');
+      }
+      if (s.academicLevel === 'intermediate') {
+        return (s.grade === 11 || s.grade === 12) && (s.category === 'jee_main' || s.category === 'jee_advanced');
+      }
+      return false;
+    });
 
     if (publishedSyllabi.length === 0) {
       res.json({ pathways: [] });
