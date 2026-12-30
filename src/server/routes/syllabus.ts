@@ -97,6 +97,7 @@ const customExamSelectionSchema = z.object({
   category: z.enum(['dav_olympiad', 'olympiad', 'jee_main', 'jee_advanced']),
   subjectIds: z.array(z.number().int().positive()).min(1).max(10),
   topicIds: z.array(z.number().int().positive()).min(1).max(100),
+  difficulty: z.enum(['mixed', 'easy', 'medium', 'hard']).optional().default('mixed'),
   questionCount: z.number().int().min(1).max(200),
   examName: z.string().trim().min(2).max(180).optional(),
 });
@@ -947,16 +948,27 @@ studentSyllabusRouter.get('/published', async (_req, res) => {
 
     const allSubjects = await db.select().from(subjects).orderBy(asc(subjects.displayOrder));
 
-    // Only count VERIFIED questions assigned to published active topics
+    // Only count VERIFIED questions assigned to published active topics (with difficulty breakdown)
     const verifiedCounts = await db
       .select({
         topicId: questions.topicId,
+        difficulty: questions.difficulty,
         count: sql<number>`count(*)::int`,
       })
       .from(questions)
       .where(eq(questions.verificationStatus, 'verified'))
-      .groupBy(questions.topicId);
-    const countMap = new Map(verifiedCounts.map((r) => [r.topicId, r.count]));
+      .groupBy(questions.topicId, questions.difficulty);
+    const countMap = new Map<number, number>();
+    const diffMap = new Map<number, { easy: number; medium: number; hard: number }>();
+    for (const r of verifiedCounts) {
+      if (r.topicId === null) continue;
+      countMap.set(r.topicId, (countMap.get(r.topicId) ?? 0) + r.count);
+      const entry = diffMap.get(r.topicId) ?? { easy: 0, medium: 0, hard: 0 };
+      if (r.difficulty === 'easy') entry.easy += r.count;
+      else if (r.difficulty === 'hard') entry.hard += r.count;
+      else entry.medium += r.count;
+      diffMap.set(r.topicId, entry);
+    }
 
     const pathways = [];
     for (const s of publishedSyllabi) {
@@ -974,6 +986,7 @@ studentSyllabusRouter.get('/published', async (_req, res) => {
             .map((t) => ({
               ...t,
               availableVerifiedQuestions: countMap.get(t.id) ?? 0,
+              availableByDifficulty: diffMap.get(t.id) ?? { easy: 0, medium: 0, hard: 0 },
             }));
           return {
             id: sub.id,
@@ -1078,7 +1091,15 @@ async function buildSelectionPlan(input: z.infer<typeof customExamSelectionSchem
   const validTopicIds = validTopics.map((t) => t.id);
   const topicMap = new Map(validTopics.map((t) => [t.id, t]));
 
-  // Pull strictly VERIFIED questions matching selected published topics (NO answer keys!)
+  // Pull strictly VERIFIED questions matching selected published topics (and difficulty if specified) — NO answer keys!
+  const qConditions = [
+    eq(questions.verificationStatus, 'verified'),
+    inArray(questions.topicId, validTopicIds),
+  ];
+  if (input.difficulty && input.difficulty !== 'mixed') {
+    qConditions.push(eq(questions.difficulty, input.difficulty));
+  }
+
   const poolRows = await db
     .select({
       id: questions.id,
@@ -1091,12 +1112,7 @@ async function buildSelectionPlan(input: z.infer<typeof customExamSelectionSchem
       defaultUnattemptedMarks: questions.defaultUnattemptedMarks,
     })
     .from(questions)
-    .where(
-      and(
-        eq(questions.verificationStatus, 'verified'),
-        inArray(questions.topicId, validTopicIds)
-      )
-    );
+    .where(and(...qConditions));
 
   const pool: PoolQuestion[] = poolRows
     .filter((q) => q.topicId !== null && topicMap.has(q.topicId))

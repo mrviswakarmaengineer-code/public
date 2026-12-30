@@ -15,6 +15,7 @@ import {
   CATEGORY_LABELS,
   type AcademicLevel,
   type CustomExamSummary,
+  type DifficultyFilter,
   type ExamCategory,
   type GradeValue,
   type PublishedPathway,
@@ -30,13 +31,14 @@ export const StudentExamConfigPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // 6-step configuration state
+  // 7-step configuration state (+ Summary at step 8)
   const [step, setStep] = useState<number>(1);
   const [academicLevel, setAcademicLevel] = useState<AcademicLevel>(initialLevel);
   const [grade, setGrade] = useState<GradeValue | null>(null);
   const [category, setCategory] = useState<ExamCategory | null>(null);
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<number[]>([]);
   const [selectedTopicIds, setSelectedTopicIds] = useState<number[]>([]);
+  const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyFilter>('mixed');
   const [questionCount, setQuestionCount] = useState<number>(1);
 
   // Summary screen state
@@ -104,11 +106,23 @@ export const StudentExamConfigPage: React.FC = () => {
     );
   }, [selectedSubjects]);
 
-  const availableQuestionPool = useMemo(() => {
-    return availableTopics
-      .filter((t) => selectedTopicIds.includes(t.id))
-      .reduce((acc, t) => acc + t.availableVerifiedQuestions, 0);
+  const selectedTopicsPoolByDifficulty = useMemo(() => {
+    const totals = { mixed: 0, easy: 0, medium: 0, hard: 0 };
+    for (const t of availableTopics) {
+      if (!selectedTopicIds.includes(t.id)) continue;
+      totals.mixed += t.availableVerifiedQuestions;
+      if (t.availableByDifficulty) {
+        totals.easy += t.availableByDifficulty.easy;
+        totals.medium += t.availableByDifficulty.medium;
+        totals.hard += t.availableByDifficulty.hard;
+      } else {
+        totals.medium += t.availableVerifiedQuestions;
+      }
+    }
+    return totals;
   }, [availableTopics, selectedTopicIds]);
+
+  const availableQuestionPool = selectedTopicsPoolByDifficulty[selectedDifficulty];
 
   const minAllowed = activePathway?.config.minQuestionCount ?? 1;
   const maxConfigAllowed = activePathway?.config.maxQuestionCount ?? 50;
@@ -152,24 +166,39 @@ export const StudentExamConfigPage: React.FC = () => {
       return;
     }
     setError(null);
-    const desired = activePathway?.config.defaultQuestionCount ?? 5;
-    if (availableQuestionPool > 0) {
-      setQuestionCount(Math.max(minAllowed, Math.min(desired, availableQuestionPool, maxConfigAllowed)));
-    } else {
-      setQuestionCount(minAllowed);
+    // Reset to mixed if previously selected difficulty has 0 questions for the new topic set
+    if (
+      selectedDifficulty !== 'mixed' &&
+      selectedTopicsPoolByDifficulty[selectedDifficulty] === 0
+    ) {
+      setSelectedDifficulty('mixed');
     }
     setStep(6);
+  };
+
+  const goToStep7 = () => {
+    const pool = selectedTopicsPoolByDifficulty[selectedDifficulty];
+    if (pool === 0) {
+      setError(
+        'No verified questions are available for the selected difficulty. Choose another difficulty or go back to select more topics.'
+      );
+      return;
+    }
+    setError(null);
+    const desired = activePathway?.config.defaultQuestionCount ?? 5;
+    setQuestionCount(Math.max(minAllowed, Math.min(desired, pool, maxConfigAllowed)));
+    setStep(7);
   };
 
   const loadSummary = async () => {
     if (!activePathway) return;
     if (availableQuestionPool === 0) {
-      setError('No verified questions are available for the selected topics yet.');
+      setError('No verified questions are available for the selected topics and difficulty yet.');
       return;
     }
     if (questionCount > availableQuestionPool) {
       setError(
-        `Only ${availableQuestionPool} verified question(s) are available. Please select ${availableQuestionPool} or fewer, or add more topics.`
+        `Only ${availableQuestionPool} verified question(s) are available. Please select ${availableQuestionPool} or fewer, or adjust your topics/difficulty.`
       );
       return;
     }
@@ -189,13 +218,14 @@ export const StudentExamConfigPage: React.FC = () => {
           category: activePathway.category,
           subjectIds: selectedSubjectIds,
           topicIds: selectedTopicIds,
+          difficulty: selectedDifficulty,
           questionCount,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not calculate examination summary.');
       setSummary(data.summary);
-      setStep(7);
+      setStep(8);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Preview failed.');
     } finally {
@@ -216,6 +246,7 @@ export const StudentExamConfigPage: React.FC = () => {
           category: activePathway.category,
           subjectIds: selectedSubjectIds,
           topicIds: selectedTopicIds,
+          difficulty: selectedDifficulty,
           questionCount: summary.totalQuestions,
         }),
       });
@@ -229,12 +260,47 @@ export const StudentExamConfigPage: React.FC = () => {
     }
   };
 
+  const DIFFICULTY_OPTIONS: Array<{
+    key: DifficultyFilter;
+    label: string;
+    desc: string;
+  }> = [
+    {
+      key: 'mixed',
+      label: 'Mixed Difficulty',
+      desc: 'Balanced mix across Easy, Medium, and Hard questions available for your topics.',
+    },
+    {
+      key: 'easy',
+      label: 'Easy',
+      desc: 'Basic concepts and direct applications.',
+    },
+    {
+      key: 'medium',
+      label: 'Medium',
+      desc: 'Conceptual understanding and application-based questions.',
+    },
+    {
+      key: 'hard',
+      label: 'Hard / Advanced',
+      desc: 'Higher-order thinking, analytical reasoning, and multi-step problems.',
+    },
+  ];
+
+  const DIFFICULTY_LABELS: Record<DifficultyFilter, string> = {
+    mixed: 'Mixed',
+    easy: 'Easy',
+    medium: 'Medium',
+    hard: 'Hard / Advanced',
+  };
+
   const STEP_LABELS = [
     'Level',
     'Grade',
     'Category',
     'Subjects',
     'Topics',
+    'Difficulty',
     'Questions',
     'Summary',
   ];
@@ -248,7 +314,7 @@ export const StudentExamConfigPage: React.FC = () => {
       <div className="max-w-4xl mx-auto space-y-6">
         {/* Progress Stepper */}
         <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 overflow-x-auto">
-          <div className="flex items-center justify-between gap-2 min-w-[460px]">
+          <div className="flex items-center justify-between gap-2 min-w-[580px]">
             {STEP_LABELS.map((label, idx) => {
               const sNum = idx + 1;
               const active = step === sNum;
@@ -648,13 +714,22 @@ export const StudentExamConfigPage: React.FC = () => {
                                     {t.name}
                                   </span>
                                 </div>
-                                <span
-                                  className={`text-xs font-mono tabular-nums shrink-0 ${
-                                    empty ? 'text-slate-400' : 'text-[#16A34A] font-medium'
-                                  }`}
-                                >
-                                  {t.availableVerifiedQuestions} verified Qs
-                                </span>
+                                <div className="text-right shrink-0">
+                                  <span
+                                    className={`text-xs font-mono tabular-nums block ${
+                                      empty ? 'text-slate-400' : 'text-[#16A34A] font-medium'
+                                    }`}
+                                  >
+                                    {t.availableVerifiedQuestions} verified Qs
+                                  </span>
+                                  {!empty && t.availableByDifficulty && (
+                                    <span className="text-[11px] font-mono tabular-nums text-slate-400 block">
+                                      E:{t.availableByDifficulty.easy} · M:
+                                      {t.availableByDifficulty.medium} · H:
+                                      {t.availableByDifficulty.hard}
+                                    </span>
+                                  )}
+                                </div>
                               </label>
                             );
                           })}
@@ -666,12 +741,19 @@ export const StudentExamConfigPage: React.FC = () => {
 
                 <div className="p-3.5 rounded-lg bg-[#F4F7FB] border border-slate-200 flex items-center justify-between text-xs">
                   <span className="text-slate-600">
-                    Selected topics: <strong className="text-[#102A43]">{selectedTopicIds.length}</strong>
+                    Selected topics:{' '}
+                    <strong className="text-[#102A43]">{selectedTopicIds.length}</strong>
                   </span>
                   <span className="text-slate-600 tabular-nums">
                     Available verified questions:{' '}
-                    <strong className={availableQuestionPool > 0 ? 'text-[#16A34A]' : 'text-[#DC2626]'}>
-                      {availableQuestionPool}
+                    <strong
+                      className={
+                        selectedTopicsPoolByDifficulty.mixed > 0
+                          ? 'text-[#16A34A]'
+                          : 'text-[#DC2626]'
+                      }
+                    >
+                      {selectedTopicsPoolByDifficulty.mixed}
                     </strong>
                   </span>
                 </div>
@@ -698,15 +780,90 @@ export const StudentExamConfigPage: React.FC = () => {
               </div>
             )}
 
-            {/* Step 6: Question Count */}
+            {/* Step 6: Difficulty */}
             {step === 6 && activePathway && (
               <div className="space-y-5">
                 <div>
                   <h2 className="font-display text-xl font-bold text-[#102A43]">
-                    Step 6: Choose Number of Questions
+                    Step 6: Select Difficulty Level
                   </h2>
                   <p className="text-sm text-slate-600 mt-1">
-                    Duration and marks are calculated automatically using administrator rules.
+                    Counts reflect only verified published questions available in your selected topics.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {DIFFICULTY_OPTIONS.map((opt) => {
+                    const count = selectedTopicsPoolByDifficulty[opt.key];
+                    const disabled = count === 0;
+                    const selected = selectedDifficulty === opt.key && !disabled;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => {
+                          setSelectedDifficulty(opt.key);
+                          setSummary(null);
+                          setError(null);
+                        }}
+                        className={`text-left p-5 rounded-xl border transition-colors space-y-1.5 ${
+                          disabled
+                            ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
+                            : selected
+                              ? 'border-[#2563EB] bg-blue-50/50 ring-1 ring-[#2563EB]'
+                              : 'border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-base font-bold text-[#102A43]">
+                            {opt.label}
+                          </span>
+                          <span
+                            className={`text-xs font-mono tabular-nums font-semibold ${
+                              disabled ? 'text-slate-400' : 'text-[#16A34A]'
+                            }`}
+                          >
+                            {count} Q{count === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 leading-relaxed">{opt.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex justify-between pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setStep(5)}
+                    className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-[#102A43]"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Back</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedTopicsPoolByDifficulty[selectedDifficulty] === 0}
+                    onClick={goToStep7}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg disabled:opacity-50"
+                  >
+                    <span>Continue</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Step 7: Question Count */}
+            {step === 7 && activePathway && (
+              <div className="space-y-5">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-[#102A43]">
+                    Step 7: Choose Number of Questions
+                  </h2>
+                  <p className="text-sm text-slate-600 mt-1">
+                    Difficulty: <strong className="text-[#102A43]">{DIFFICULTY_LABELS[selectedDifficulty]}</strong>. Duration and marks are calculated automatically using administrator rules.
                   </p>
                 </div>
 
@@ -714,7 +871,7 @@ export const StudentExamConfigPage: React.FC = () => {
                   <div className="p-5 rounded-xl bg-amber-50 border border-amber-200 text-sm text-amber-900 space-y-2">
                     <p className="font-semibold">No verified questions available</p>
                     <p>
-                      The topics you selected currently have 0 verified questions in the Question Bank. Go back and select additional topics or wait for an administrator to add verified questions.
+                      The topics and difficulty you selected currently have 0 verified questions in the Question Bank. Go back and select a different difficulty or additional topics.
                     </p>
                   </div>
                 ) : (
@@ -729,7 +886,7 @@ export const StudentExamConfigPage: React.FC = () => {
                     <input
                       type="number"
                       min={minAllowed}
-                      max={Math.max(minAllowed, availableQuestionPool)}
+                      max={Math.max(minAllowed, maxAllowed)}
                       value={questionCount}
                       onChange={(e) => {
                         setError(null);
@@ -740,13 +897,13 @@ export const StudentExamConfigPage: React.FC = () => {
 
                     {availableQuestionPool < maxConfigAllowed && (
                       <p className="text-xs text-slate-500">
-                        Note: Only <strong>{availableQuestionPool}</strong> verified question(s) are currently available for your selected topics (admin maximum is {maxConfigAllowed}).
+                        Note: Only <strong>{availableQuestionPool}</strong> verified question(s) are currently available for your selected topics and difficulty (admin maximum is {maxConfigAllowed}).
                       </p>
                     )}
 
                     {questionCount > availableQuestionPool && (
                       <p className="text-xs font-medium text-[#DC2626]">
-                        You requested {questionCount} questions, but only {availableQuestionPool} verified question(s) are available. Lower your count or go back to select more topics.
+                        You requested {questionCount} questions, but only {availableQuestionPool} verified question(s) are available. Lower your count or go back to adjust topics/difficulty.
                       </p>
                     )}
                   </div>
@@ -755,7 +912,7 @@ export const StudentExamConfigPage: React.FC = () => {
                 <div className="flex justify-between pt-2">
                   <button
                     type="button"
-                    onClick={() => setStep(5)}
+                    onClick={() => setStep(6)}
                     className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-[#102A43]"
                   >
                     <ArrowLeft className="w-4 h-4" />
@@ -779,8 +936,8 @@ export const StudentExamConfigPage: React.FC = () => {
               </div>
             )}
 
-            {/* Summary Screen (Module 6) */}
-            {step === 7 && summary && (
+            {/* Summary Screen */}
+            {step === 8 && summary && (
               <div className="space-y-6">
                 <div>
                   <p className="text-xs font-semibold text-[#2563EB] uppercase tracking-wide">
@@ -794,7 +951,7 @@ export const StudentExamConfigPage: React.FC = () => {
                     {summary.academicLevel === 'intermediate'
                       ? `Class ${summary.grade}`
                       : `Grade ${summary.grade}`}{' '}
-                    · {CATEGORY_LABELS[summary.category]}
+                    · {CATEGORY_LABELS[summary.category]} · {DIFFICULTY_LABELS[selectedDifficulty]}
                   </p>
                 </div>
 

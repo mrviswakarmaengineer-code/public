@@ -8,8 +8,17 @@ export type ExamType =
   | 'topic_wise'
   | 'previous_paper'
   | 'student_custom';
-export type QuestionType = 'single_choice' | 'multiple_choice' | 'numerical';
+export type QuestionType =
+  | 'single_choice'
+  | 'multiple_choice'
+  | 'numerical'
+  | 'assertion_reason'
+  | 'match_following'
+  | 'diagram_based'
+  | 'logical_reasoning'
+  | 'data_interpretation';
 export type Difficulty = 'easy' | 'medium' | 'hard';
+export type DifficultyFilter = 'mixed' | Difficulty;
 export type ResponseStatus =
   | 'not_visited'
   | 'not_answered'
@@ -143,6 +152,11 @@ export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
   single_choice: 'Single Correct MCQ',
   multiple_choice: 'Multiple Correct MCQ',
   numerical: 'Numerical Answer',
+  assertion_reason: 'Assertion & Reason',
+  match_following: 'Match the Following',
+  diagram_based: 'Diagram-Based',
+  logical_reasoning: 'Logical Reasoning',
+  data_interpretation: 'Data Interpretation',
 };
 
 export interface ExamConfigValues {
@@ -180,6 +194,11 @@ export interface PublishedTopic {
   timePerQuestionSeconds: number | null;
   displayOrder: number;
   availableVerifiedQuestions: number;
+  availableByDifficulty?: {
+    easy: number;
+    medium: number;
+    hard: number;
+  };
 }
 
 export interface PublishedSubject {

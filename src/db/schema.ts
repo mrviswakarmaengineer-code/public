@@ -214,7 +214,7 @@ export const questions = pgTable(
     chapterId: integer('chapter_id').references(() => chapters.id, { onDelete: 'set null' }),
     topicId: integer('topic_id').references(() => syllabusTopics.id, { onDelete: 'set null' }),
     topic: text('topic').default(''),
-    questionType: text('question_type').notNull().default('single_choice'), // 'single_choice' | 'multiple_choice' | 'numerical'
+    questionType: text('question_type').notNull().default('single_choice'), // 'single_choice' | 'multiple_choice' | 'numerical' | 'assertion_reason' | 'match_following' | 'diagram_based' | 'logical_reasoning' | 'data_interpretation'
     difficulty: text('difficulty').notNull().default('medium'), // 'easy' | 'medium' | 'hard'
     prompt: text('prompt').notNull(),
     imageUrl: text('image_url').default(''),
@@ -225,6 +225,8 @@ export const questions = pgTable(
     numericalTolerance: doublePrecision('numerical_tolerance').notNull().default(0.01),
     sourceName: text('source_name').default(''),
     sourceYear: integer('source_year'),
+    sourceEdition: text('source_edition').default(''), // e.g. 'Prajya Magazine — June 2026'
+    sourcePage: text('source_page').default(''), // e.g. 'p. 14'
     verificationStatus: text('verification_status').notNull().default('verified'), // 'verified' | 'pending_review' | 'draft'
     isDailyEligible: boolean('is_daily_eligible').notNull().default(true),
     createdBy: integer('created_by').references(() => profiles.id, { onDelete: 'set null' }),
@@ -495,6 +497,24 @@ export const importBatches = pgTable('import_batches', {
   parsedPreview: jsonb('parsed_preview').$type<Array<Record<string, unknown>>>().default([]),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+export const prajyaMagazines = pgTable(
+  'prajya_magazines',
+  {
+    id: serial('id').primaryKey(),
+    editionMonth: text('edition_month').notNull(), // 'June' | 'July' | 'August' | 'September' | 'October' | 'November'
+    editionYear: integer('edition_year').notNull().default(2026),
+    editionLabel: text('edition_label').notNull().unique(), // e.g. 'Prajya Magazine — June 2026'
+    filename: text('filename').notNull(),
+    pageCount: integer('page_count'),
+    extractedSummary: text('extracted_summary').default(''),
+    verificationStatus: text('verification_status').notNull().default('pending_review'), // 'pending_review' | 'verified'
+    uploadedBy: integer('uploaded_by').references(() => profiles.id, { onDelete: 'set null' }),
+    uploadedAt: timestamp('uploaded_at').defaultNow().notNull(),
+    verifiedAt: timestamp('verified_at'),
+  },
+  (table) => [index('idx_prajya_status').on(table.verificationStatus)]
+);
 
 export const platformSettings = pgTable('platform_settings', {
   key: text('key').primaryKey(),

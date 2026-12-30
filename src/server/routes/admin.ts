@@ -14,6 +14,7 @@ import {
   importBatches,
   notifications,
   platformSettings,
+  prajyaMagazines,
   profiles,
   questionAnswerKeys,
   questionOptions,
@@ -40,7 +41,16 @@ const questionPayloadSchema = z.object({
   chapterId: z.number().int().positive().nullable().optional(),
   topicId: z.number().int().positive().nullable().optional(),
   topic: z.string().max(150).optional(),
-  questionType: z.enum(['single_choice', 'multiple_choice', 'numerical']),
+  questionType: z.enum([
+    'single_choice',
+    'multiple_choice',
+    'numerical',
+    'assertion_reason',
+    'match_following',
+    'diagram_based',
+    'logical_reasoning',
+    'data_interpretation',
+  ]),
   difficulty: z.enum(['easy', 'medium', 'hard']),
   prompt: z.string().min(3).max(5000),
   imageUrl: z.string().max(2_000_000).optional(),
@@ -51,6 +61,8 @@ const questionPayloadSchema = z.object({
   numericalTolerance: z.number().min(0).max(10).default(0.01),
   sourceName: z.string().max(200).optional(),
   sourceYear: z.number().int().min(1980).max(2100).nullable().optional(),
+  sourceEdition: z.string().max(200).optional(),
+  sourcePage: z.string().max(60).optional(),
   verificationStatus: z.enum(['verified', 'pending_review', 'draft']).default('verified'),
   options: z
     .array(
@@ -229,6 +241,8 @@ adminRouter.get('/questions', async (req, res) => {
     const categoryParam = typeof req.query['category'] === 'string' ? req.query['category'] : undefined;
     const subjectIdParam = req.query['subjectId'] ? Number(req.query['subjectId']) : undefined;
     const statusParam = typeof req.query['status'] === 'string' ? req.query['status'] : undefined;
+    const difficultyParam = typeof req.query['difficulty'] === 'string' ? req.query['difficulty'] : undefined;
+    const questionTypeParam = typeof req.query['questionType'] === 'string' ? req.query['questionType'] : undefined;
     const searchParam = typeof req.query['search'] === 'string' ? req.query['search'].trim().toLowerCase() : '';
 
     const conditions = [];
@@ -241,6 +255,24 @@ adminRouter.get('/questions', async (req, res) => {
     }
     if (statusParam && ['verified', 'pending_review', 'draft'].includes(statusParam)) {
       conditions.push(eq(questions.verificationStatus, statusParam));
+    }
+    if (difficultyParam && ['easy', 'medium', 'hard'].includes(difficultyParam)) {
+      conditions.push(eq(questions.difficulty, difficultyParam));
+    }
+    if (
+      questionTypeParam &&
+      [
+        'single_choice',
+        'multiple_choice',
+        'numerical',
+        'assertion_reason',
+        'match_following',
+        'diagram_based',
+        'logical_reasoning',
+        'data_interpretation',
+      ].includes(questionTypeParam)
+    ) {
+      conditions.push(eq(questions.questionType, questionTypeParam));
     }
 
     const qRows = await db
@@ -335,6 +367,8 @@ adminRouter.post('/questions', async (req: AuthRequest, res) => {
           numericalTolerance: d.numericalTolerance,
           sourceName: d.sourceName ?? '',
           sourceYear: d.sourceYear ?? null,
+          sourceEdition: d.sourceEdition ?? '',
+          sourcePage: d.sourcePage ?? '',
           verificationStatus: d.verificationStatus,
           createdBy: req.profile!.id,
         })
@@ -401,6 +435,8 @@ adminRouter.put('/questions/:id', async (req, res) => {
           numericalTolerance: d.numericalTolerance,
           sourceName: d.sourceName ?? '',
           sourceYear: d.sourceYear ?? null,
+          sourceEdition: d.sourceEdition ?? '',
+          sourcePage: d.sourcePage ?? '',
           verificationStatus: d.verificationStatus,
           updatedAt: new Date(),
         })
@@ -455,6 +491,36 @@ adminRouter.put('/questions/:id', async (req, res) => {
   } catch (error) {
     console.error('Update question failed:', error);
     res.status(500).json({ error: 'Unable to update question.' });
+  }
+});
+
+adminRouter.patch('/questions/:id/publish', async (req, res) => {
+  try {
+    const id = Number(req.params['id']);
+    const schema = z.object({
+      verificationStatus: z.enum(['verified', 'pending_review', 'draft']),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!Number.isInteger(id) || id <= 0 || !parsed.success) {
+      res.status(400).json({ error: 'Invalid publish status payload.' });
+      return;
+    }
+    const [updated] = await db
+      .update(questions)
+      .set({
+        verificationStatus: parsed.data.verificationStatus,
+        updatedAt: new Date(),
+      })
+      .where(eq(questions.id, id))
+      .returning({ id: questions.id, verificationStatus: questions.verificationStatus });
+    if (!updated) {
+      res.status(404).json({ error: 'Question not found.' });
+      return;
+    }
+    res.json({ question: updated });
+  } catch (error) {
+    console.error('Publish status toggle failed:', error);
+    res.status(500).json({ error: 'Unable to update publication status.' });
   }
 });
 
@@ -752,23 +818,29 @@ adminRouter.post('/imports/upload', upload.single('file'), async (req: AuthReque
       const sheet = workbook.Sheets[sheetName];
       const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
 
-      const preview = rows.slice(0, 100).map((r) => ({
-        grade: Number(r['grade'] ?? r['Grade'] ?? 9) === 6 ? 6 : 9,
-        category: String(r['category'] ?? r['Category'] ?? 'jee_main').toLowerCase().trim(),
-        subject: String(r['subject'] ?? r['Subject'] ?? 'Mathematics').trim(),
-        topic: String(r['topic'] ?? r['Topic'] ?? '').trim(),
-        questionType: String(r['question_type'] ?? r['type'] ?? 'single_choice').toLowerCase().trim(),
-        difficulty: String(r['difficulty'] ?? r['Difficulty'] ?? 'medium').toLowerCase().trim(),
-        prompt: String(r['prompt'] ?? r['question'] ?? r['Question'] ?? '').trim(),
-        optionA: String(r['option_a'] ?? r['A'] ?? '').trim(),
-        optionB: String(r['option_b'] ?? r['B'] ?? '').trim(),
-        optionC: String(r['option_c'] ?? r['C'] ?? '').trim(),
-        optionD: String(r['option_d'] ?? r['D'] ?? '').trim(),
-        correctAnswer: String(r['correct_answer'] ?? r['answer'] ?? r['Answer'] ?? '').trim(),
-        explanation: String(r['explanation'] ?? r['Explanation'] ?? '').trim(),
-        correctMarks: Number(r['correct_marks'] ?? r['marks'] ?? 4) || 4,
-        incorrectMarks: Number(r['incorrect_marks'] ?? r['negative_marks'] ?? -1),
-      })).filter((r) => r.prompt.length > 0);
+      const preview = rows.slice(0, 100).map((r) => {
+        const rawGrade = Number(r['grade'] ?? r['Grade'] ?? 9);
+        const safeGrade = [6, 9, 11, 12].includes(rawGrade) ? rawGrade : 9;
+        return {
+          grade: safeGrade,
+          category: String(r['category'] ?? r['Category'] ?? 'dav_olympiad').toLowerCase().trim(),
+          subject: String(r['subject'] ?? r['Subject'] ?? 'Mathematics').trim(),
+          topic: String(r['topic'] ?? r['Topic'] ?? '').trim(),
+          questionType: String(r['question_type'] ?? r['type'] ?? 'single_choice').toLowerCase().trim(),
+          difficulty: String(r['difficulty'] ?? r['Difficulty'] ?? 'medium').toLowerCase().trim(),
+          prompt: String(r['prompt'] ?? r['question'] ?? r['Question'] ?? '').trim(),
+          optionA: String(r['option_a'] ?? r['A'] ?? '').trim(),
+          optionB: String(r['option_b'] ?? r['B'] ?? '').trim(),
+          optionC: String(r['option_c'] ?? r['C'] ?? '').trim(),
+          optionD: String(r['option_d'] ?? r['D'] ?? '').trim(),
+          correctAnswer: String(r['correct_answer'] ?? r['answer'] ?? r['Answer'] ?? '').trim(),
+          explanation: String(r['explanation'] ?? r['Explanation'] ?? '').trim(),
+          correctMarks: Number(r['correct_marks'] ?? r['marks'] ?? 4) || 4,
+          incorrectMarks: Number(r['incorrect_marks'] ?? r['negative_marks'] ?? -1),
+          sourceEdition: String(r['source_edition'] ?? r['Source Edition'] ?? '').trim(),
+          sourcePage: String(r['source_page'] ?? r['Source Page'] ?? '').trim(),
+        };
+      }).filter((r) => r.prompt.length > 0);
 
       const [batch] = await db
         .insert(importBatches)
@@ -840,22 +912,38 @@ adminRouter.post('/imports/:id/approve', async (req: AuthRequest, res) => {
 
     const allSubjects = await db.select().from(subjects);
     let insertedCount = 0;
+    const allowedCategories = ['dav_olympiad', 'jee_main', 'jee_advanced', 'olympiad'];
+    const allowedQuestionTypes = [
+      'single_choice',
+      'multiple_choice',
+      'numerical',
+      'assertion_reason',
+      'match_following',
+      'diagram_based',
+      'logical_reasoning',
+      'data_interpretation',
+    ];
 
     await db.transaction(async (tx) => {
       for (const item of batch.parsedPreview ?? []) {
-        const grade = Number(item['grade']) === 6 ? 6 : 9;
-        const catRaw = String(item['category'] ?? 'jee_main');
-        const category = ['jee_main', 'jee_advanced', 'olympiad'].includes(catRaw)
+        const rawGrade = Number(item['grade']);
+        const grade = [6, 9, 11, 12].includes(rawGrade) ? rawGrade : 9;
+        const catRaw = String(item['category'] ?? (grade <= 9 ? 'dav_olympiad' : 'jee_main'));
+        const category = allowedCategories.includes(catRaw)
           ? catRaw
-          : 'jee_main';
-        const subName = String(item['subject'] ?? '').toLowerCase();
+          : grade <= 9
+            ? 'dav_olympiad'
+            : 'jee_main';
+        const subName = String(item['subject'] ?? '').toLowerCase().trim();
         const matchedSubject =
           allSubjects.find(
             (s) =>
               s.grade === grade &&
               s.category === category &&
+              subName.length > 0 &&
               s.name.toLowerCase().includes(subName)
           ) ??
+          allSubjects.find((s) => s.grade === grade && s.category === category) ??
           allSubjects.find((s) => s.grade === grade) ??
           allSubjects[0];
 
@@ -865,9 +953,7 @@ adminRouter.post('/imports/:id/approve', async (req: AuthRequest, res) => {
         if (!prompt) continue;
 
         const qTypeRaw = String(item['questionType'] ?? 'single_choice');
-        const questionType = ['single_choice', 'multiple_choice', 'numerical'].includes(qTypeRaw)
-          ? qTypeRaw
-          : 'single_choice';
+        const questionType = allowedQuestionTypes.includes(qTypeRaw) ? qTypeRaw : 'single_choice';
 
         const diffRaw = String(item['difficulty'] ?? 'medium');
         const difficulty = ['easy', 'medium', 'hard'].includes(diffRaw) ? diffRaw : 'medium';
@@ -888,6 +974,8 @@ adminRouter.post('/imports/:id/approve', async (req: AuthRequest, res) => {
               : -1,
             sourceName: batch.sourceAttribution || batch.filename,
             sourceYear: batch.sourceYear,
+            sourceEdition: String(item['sourceEdition'] ?? ''),
+            sourcePage: String(item['sourcePage'] ?? ''),
             verificationStatus: 'pending_review',
             createdBy: req.profile!.id,
           })
@@ -992,5 +1080,128 @@ adminRouter.put('/settings', async (req, res) => {
   } catch (error) {
     console.error('Settings update failed:', error);
     res.status(500).json({ error: 'Unable to save settings.' });
+  }
+});
+
+// Prajya Magazine GK Sources (June–November 2026) — admin-verified only, never fabricated
+const PRAJYA_MONTHS = ['June', 'July', 'August', 'September', 'October', 'November'] as const;
+
+adminRouter.get('/gk-sources', async (_req, res) => {
+  try {
+    const rows = await db
+      .select()
+      .from(prajyaMagazines)
+      .orderBy(desc(prajyaMagazines.uploadedAt));
+    res.json({ sources: rows });
+  } catch (error) {
+    console.error('GK sources list failed:', error);
+    res.status(500).json({ error: 'Unable to load Prajya Magazine sources.' });
+  }
+});
+
+adminRouter.post('/gk-sources/upload', upload.single('file'), async (req: AuthRequest, res) => {
+  try {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'Please upload a PDF file for the Prajya Magazine edition.' });
+      return;
+    }
+    if (!file.originalname.toLowerCase().endsWith('.pdf')) {
+      res.status(400).json({ error: 'Only PDF files are accepted for Prajya Magazine editions.' });
+      return;
+    }
+    const month = typeof req.body?.editionMonth === 'string' ? req.body.editionMonth.trim() : '';
+    if (!PRAJYA_MONTHS.includes(month as (typeof PRAJYA_MONTHS)[number])) {
+      res.status(400).json({ error: 'Edition month must be between June and November 2026.' });
+      return;
+    }
+    const editionLabel = `Prajya Magazine — ${month} 2026`;
+    const notes = typeof req.body?.extractedSummary === 'string' ? req.body.extractedSummary.trim().slice(0, 4000) : '';
+    const pageCountRaw = req.body?.pageCount ? Number(req.body.pageCount) : null;
+    const pageCount = pageCountRaw && Number.isInteger(pageCountRaw) && pageCountRaw > 0 && pageCountRaw <= 500 ? pageCountRaw : null;
+
+    const [saved] = await db
+      .insert(prajyaMagazines)
+      .values({
+        editionMonth: month,
+        editionYear: 2026,
+        editionLabel,
+        filename: file.originalname,
+        pageCount,
+        extractedSummary: notes,
+        verificationStatus: 'pending_review',
+        uploadedBy: req.profile!.id,
+      })
+      .onConflictDoUpdate({
+        target: prajyaMagazines.editionLabel,
+        set: {
+          filename: file.originalname,
+          pageCount,
+          extractedSummary: notes,
+          verificationStatus: 'pending_review',
+          uploadedBy: req.profile!.id,
+          uploadedAt: new Date(),
+          verifiedAt: null,
+        },
+      })
+      .returning();
+
+    res.status(201).json({
+      source: saved,
+      message: `Saved "${editionLabel}" metadata pending administrator verification. No GK questions are fabricated automatically.`,
+    });
+  } catch (error) {
+    console.error('GK source upload failed:', error);
+    res.status(500).json({ error: 'Unable to save Prajya Magazine edition.' });
+  }
+});
+
+adminRouter.patch('/gk-sources/:id/verify', async (req, res) => {
+  try {
+    const id = Number(req.params['id']);
+    const parsed = z
+      .object({
+        verificationStatus: z.enum(['pending_review', 'verified']),
+        extractedSummary: z.string().max(4000).optional(),
+      })
+      .safeParse(req.body);
+    if (!Number.isInteger(id) || id <= 0 || !parsed.success) {
+      res.status(400).json({ error: 'Invalid verification payload.' });
+      return;
+    }
+    const [updated] = await db
+      .update(prajyaMagazines)
+      .set({
+        verificationStatus: parsed.data.verificationStatus,
+        ...(parsed.data.extractedSummary !== undefined
+          ? { extractedSummary: parsed.data.extractedSummary }
+          : {}),
+        verifiedAt: parsed.data.verificationStatus === 'verified' ? new Date() : null,
+      })
+      .where(eq(prajyaMagazines.id, id))
+      .returning();
+    if (!updated) {
+      res.status(404).json({ error: 'Magazine edition not found.' });
+      return;
+    }
+    res.json({ source: updated });
+  } catch (error) {
+    console.error('GK source verification failed:', error);
+    res.status(500).json({ error: 'Unable to update edition verification status.' });
+  }
+});
+
+adminRouter.delete('/gk-sources/:id', async (req, res) => {
+  try {
+    const id = Number(req.params['id']);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid edition ID.' });
+      return;
+    }
+    await db.delete(prajyaMagazines).where(eq(prajyaMagazines.id, id));
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error('GK source delete failed:', error);
+    res.status(500).json({ error: 'Unable to delete magazine edition.' });
   }
 });

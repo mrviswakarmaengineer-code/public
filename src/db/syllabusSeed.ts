@@ -19,10 +19,17 @@ const PATHWAY_DEFINITIONS = [
     category: 'dav_olympiad',
     title: 'Grade 6 — DAV Olympiad 2027',
     version: '2027',
-    description: 'Official school pathway syllabus for Grade 6 DAV Olympiad.',
-    sourceNote: 'No DAV Olympiad 2027 file was attached during setup. Import or add the authoritative DAV Olympiad 2027 topics before publishing.',
+    description: 'Authoritative school pathway syllabus for Grade 6 DAV Olympiad.',
+    sourceNote: 'Attach "Syllabus for DAV Olympiad Jan 2027 (10.1.27).pdf" and Prajya Magazine editions (June–November 2026) to add verified topics and GK questions before publishing.',
     isPublished: false,
-    defaultSubjects: ['Mathematics', 'Science', 'Logical Reasoning'],
+    defaultSubjects: [
+      'Mathematics',
+      'Mental Ability',
+      'Physics',
+      'Chemistry',
+      'Biology',
+      'GK and Current Affairs',
+    ],
   },
   {
     academicLevel: 'school',
@@ -30,10 +37,17 @@ const PATHWAY_DEFINITIONS = [
     category: 'dav_olympiad',
     title: 'Grade 9 — DAV Olympiad 2027',
     version: '2027',
-    description: 'Official school pathway syllabus for Grade 9 DAV Olympiad.',
-    sourceNote: 'No DAV Olympiad 2027 file was attached during setup. Import or add the authoritative DAV Olympiad 2027 topics before publishing.',
+    description: 'Authoritative school pathway syllabus for Grade 9 DAV Olympiad.',
+    sourceNote: 'Attach "Syllabus for DAV Olympiad Jan 2027 (10.1.27).pdf" and Prajya Magazine editions (June–November 2026) to add verified topics and GK questions before publishing.',
     isPublished: false,
-    defaultSubjects: ['Mathematics', 'Science', 'Logical Reasoning'],
+    defaultSubjects: [
+      'Mathematics',
+      'Mental Ability',
+      'Physics',
+      'Chemistry',
+      'Biology',
+      'GK and Current Affairs',
+    ],
   },
   // Legacy Grade 6/9 JEE foundation definitions kept unpublished (JEE is for Intermediate Class 11 & 12; Olympiad is for Grade 6 & 9)
   {
@@ -231,7 +245,7 @@ export async function ensureSyllabusInitialized(): Promise<void> {
             : def.category === 'jee_advanced'
               ? 'JA'
               : 'OLY';
-      const subShort = subName.slice(0, 3).toUpperCase();
+      const subShort = subName.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase();
       const code = `${codePrefix}-${catCode}-${subShort}`;
 
       const [existingSub] = await db

@@ -70,6 +70,21 @@ export const HomePage: React.FC = () => {
       </header>
 
       <main className="flex-1">
+        {/* Motivational Tagline */}
+        <section className="bg-white border-b border-slate-200">
+          <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-5 text-center">
+            <p className="animate-tagline-in font-display font-semibold tracking-tight text-[22px] sm:text-[26px] lg:text-[30px] leading-snug md:whitespace-nowrap">
+              <span className="inline-block text-[#2563EB] transition-colors">
+                Challenge Yourself.
+              </span>{' '}
+              <span className="inline-block">
+                <span className="text-[#9333EA] transition-colors">Discover</span>{' '}
+                <span className="text-[#16A34A] transition-colors">Your Potential.</span>
+              </span>
+            </p>
+          </div>
+        </section>
+
         {/* Home Page Banner */}
         <section className="relative overflow-hidden bg-[#102A43] border-b border-slate-200 h-[260px] sm:h-[340px] lg:h-[400px]">
           <img
