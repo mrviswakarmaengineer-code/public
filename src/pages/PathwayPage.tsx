@@ -19,11 +19,13 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Lightbulb,
   PlayCircle,
   Search,
   ShieldCheck,
   Sparkles,
+  Target,
   Trophy,
   XCircle,
   Zap,
@@ -32,9 +34,14 @@ import { AppShell } from '../components/AppShell';
 import { MathText } from '../components/MathText';
 import { useAuth } from '../context/AuthContext';
 import { authFetch } from '../lib/firebase';
-import { getPathwayByKey, type PathwayDefinition } from '../lib/pathways';
+import {
+  getPathwayByKey,
+  type PathwayDefinition,
+  type PathwayExamBlueprint,
+} from '../lib/pathways';
 
-type ModeKey = 'learn' | 'shortcuts' | 'exams';
+type ModeKey = 'learn' | 'shortcuts' | 'practice' | 'exams';
+type PracticeKind = 'topic' | 'chapter' | 'mixed' | 'subject';
 
 interface PathwayStats {
   lessonsCount: number;
@@ -48,9 +55,22 @@ interface PathwayStats {
   avgAccuracy: number;
 }
 
+interface BlueprintReadiness {
+  blueprint: PathwayExamBlueprint;
+  sections: Array<{
+    subject: string;
+    required: number;
+    available: number;
+    ready: boolean;
+  }>;
+  totalAvailable: number;
+  canStartFullSyllabus: boolean;
+}
+
 interface PathwayOverview {
   pathway: PathwayDefinition;
   stats: PathwayStats;
+  blueprintReadiness: BlueprintReadiness;
   subjectBreakdown: Array<{ subject: string; lessonsCount: number; shortcutsCount: number }>;
   exams: Array<{
     id: number;
@@ -87,6 +107,29 @@ interface PathwayOverview {
     correct: number;
     incorrect: number;
     accuracy: number;
+  }>;
+}
+
+interface PracticeOptions {
+  pathwayKey: string;
+  totalVerifiedQuestions: number;
+  subjects: Array<{ subject: string; total: number; easy: number; medium: number; hard: number }>;
+  chapters: Array<{
+    subject: string;
+    chapter: string;
+    total: number;
+    easy: number;
+    medium: number;
+    hard: number;
+  }>;
+  topics: Array<{
+    subject: string;
+    chapter: string;
+    topic: string;
+    total: number;
+    easy: number;
+    medium: number;
+    hard: number;
   }>;
 }
 
@@ -153,11 +196,11 @@ const ICON_MAP = {
 };
 
 const EXAM_TYPE_LABELS: Record<string, string> = {
-  full_mock: 'Full Mock',
+  full_mock: 'Full Syllabus Mock',
+  previous_paper: 'Official Sample Paper',
   subject_wise: 'Subject-wise',
   chapter_wise: 'Chapter-wise',
   topic_wise: 'Topic-wise',
-  previous_paper: 'Previous Paper',
 };
 
 const DIFFICULTY_STYLES: Record<string, string> = {
@@ -176,6 +219,7 @@ export const PathwayPage: React.FC = () => {
 
   const activeMode: ModeKey = useMemo(() => {
     if (location.pathname.endsWith('/shortcuts')) return 'shortcuts';
+    if (location.pathname.endsWith('/practice')) return 'practice';
     if (location.pathname.endsWith('/exams')) return 'exams';
     return 'learn';
   }, [location.pathname]);
@@ -184,11 +228,14 @@ export const PathwayPage: React.FC = () => {
   const [overviewLoading, setOverviewLoading] = useState(true);
   const [overviewError, setOverviewError] = useState<string | null>(null);
 
-  // Learning Mode state
+  // Learning Mode state (Subject → Chapter → Topic)
   const [lessons, setLessons] = useState<LessonItem[]>([]);
   const [lessonSubjects, setLessonSubjects] = useState<string[]>([]);
+  const [lessonHierarchy, setLessonHierarchy] = useState<Record<string, Record<string, string[]>>>({});
   const [lessonSummary, setLessonSummary] = useState({ totalLessons: 0, completedLessons: 0 });
   const [lessonSubjectFilter, setLessonSubjectFilter] = useState('All');
+  const [lessonChapterFilter, setLessonChapterFilter] = useState('All');
+  const [lessonTopicFilter, setLessonTopicFilter] = useState('All');
   const [lessonDifficultyFilter, setLessonDifficultyFilter] = useState('all');
   const [lessonSearch, setLessonSearch] = useState('');
   const [lessonsLoading, setLessonsLoading] = useState(false);
@@ -197,12 +244,15 @@ export const PathwayPage: React.FC = () => {
   const [savingLessonId, setSavingLessonId] = useState<number | null>(null);
   const [lessonAnswers, setLessonAnswers] = useState<Record<string, string>>({});
 
-  // Shortcuts Mode state
+  // Shortcuts Mode state (Subject → Chapter → Topic)
   const [shortcutItems, setShortcutItems] = useState<ShortcutItem[]>([]);
   const [shortcutSubjects, setShortcutSubjects] = useState<string[]>([]);
+  const [shortcutHierarchy, setShortcutHierarchy] = useState<Record<string, Record<string, string[]>>>({});
   const [shortcutCategories, setShortcutCategories] = useState<string[]>([]);
   const [shortcutSummary, setShortcutSummary] = useState({ totalShortcuts: 0, masteredShortcuts: 0 });
   const [shortcutSubjectFilter, setShortcutSubjectFilter] = useState('All');
+  const [shortcutChapterFilter, setShortcutChapterFilter] = useState('All');
+  const [shortcutTopicFilter, setShortcutTopicFilter] = useState('All');
   const [shortcutCategoryFilter, setShortcutCategoryFilter] = useState('All');
   const [shortcutDifficultyFilter, setShortcutDifficultyFilter] = useState('all');
   const [shortcutSearch, setShortcutSearch] = useState('');
@@ -212,8 +262,20 @@ export const PathwayPage: React.FC = () => {
   const [savingShortcutId, setSavingShortcutId] = useState<number | null>(null);
   const [shortcutAnswers, setShortcutAnswers] = useState<Record<string, string>>({});
 
-  // Exam Mode filter
-  const [examTypeFilter, setExamTypeFilter] = useState('all');
+  // Practice Mode state (independent from Exam Mode!)
+  const [practiceOptions, setPracticeOptions] = useState<PracticeOptions | null>(null);
+  const [practiceLoading, setPracticeLoading] = useState(false);
+  const [practiceError, setPracticeError] = useState<string | null>(null);
+  const [practiceKind, setPracticeKind] = useState<PracticeKind>('topic');
+  const [practiceSubjects, setPracticeSubjects] = useState<string[]>([]);
+  const [practiceChapter, setPracticeChapter] = useState('');
+  const [practiceTopics, setPracticeTopics] = useState<string[]>([]);
+  const [practiceDifficulty, setPracticeDifficulty] = useState<'all' | 'easy' | 'medium' | 'hard'>('all');
+  const [practiceCount, setPracticeCount] = useState(10);
+  const [startingPractice, setStartingPractice] = useState(false);
+
+  // Full-Syllabus Exam Mode state
+  const [startingFullExam, setStartingFullExam] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
   const authRequest = (url: string, init?: RequestInit) =>
@@ -237,13 +299,21 @@ export const PathwayPage: React.FC = () => {
   useEffect(() => {
     if (!pathway) return;
     setLessonSubjectFilter('All');
+    setLessonChapterFilter('All');
+    setLessonTopicFilter('All');
     setLessonDifficultyFilter('all');
     setLessonSearch('');
     setShortcutSubjectFilter('All');
+    setShortcutChapterFilter('All');
+    setShortcutTopicFilter('All');
     setShortcutCategoryFilter('All');
     setShortcutDifficultyFilter('all');
     setShortcutSearch('');
-    setExamTypeFilter('all');
+    setPracticeSubjects([]);
+    setPracticeChapter('');
+    setPracticeTopics([]);
+    setPracticeDifficulty('all');
+    setPracticeCount(10);
     setSelectedLessonId(null);
     setSelectedShortcutId(null);
     setLessonAnswers({});
@@ -253,6 +323,7 @@ export const PathwayPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathway?.key, firebaseUser?.uid]);
 
+  // Load Lessons
   useEffect(() => {
     if (!pathway || activeMode !== 'learn') return;
     let active = true;
@@ -261,6 +332,8 @@ export const PathwayPage: React.FC = () => {
 
     const params = new URLSearchParams();
     if (lessonSubjectFilter !== 'All') params.set('subject', lessonSubjectFilter);
+    if (lessonChapterFilter !== 'All') params.set('chapter', lessonChapterFilter);
+    if (lessonTopicFilter !== 'All') params.set('topic', lessonTopicFilter);
     if (lessonDifficultyFilter !== 'all') params.set('difficulty', lessonDifficultyFilter);
     if (lessonSearch.trim()) params.set('search', lessonSearch.trim());
 
@@ -275,6 +348,7 @@ export const PathwayPage: React.FC = () => {
         const list = (json?.lessons ?? []) as LessonItem[];
         setLessons(list);
         setLessonSubjects(json?.subjects ?? pathway.subjects);
+        setLessonHierarchy(json?.hierarchy ?? {});
         setLessonSummary(json?.summary ?? { totalLessons: list.length, completedLessons: 0 });
         setSelectedLessonId((prev) =>
           prev && list.some((l) => l.id === prev) ? prev : list[0]?.id ?? null
@@ -291,8 +365,18 @@ export const PathwayPage: React.FC = () => {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pathway?.key, activeMode, lessonSubjectFilter, lessonDifficultyFilter, lessonSearch, firebaseUser?.uid]);
+  }, [
+    pathway?.key,
+    activeMode,
+    lessonSubjectFilter,
+    lessonChapterFilter,
+    lessonTopicFilter,
+    lessonDifficultyFilter,
+    lessonSearch,
+    firebaseUser?.uid,
+  ]);
 
+  // Load Shortcuts
   useEffect(() => {
     if (!pathway || activeMode !== 'shortcuts') return;
     let active = true;
@@ -301,6 +385,8 @@ export const PathwayPage: React.FC = () => {
 
     const params = new URLSearchParams();
     if (shortcutSubjectFilter !== 'All') params.set('subject', shortcutSubjectFilter);
+    if (shortcutChapterFilter !== 'All') params.set('chapter', shortcutChapterFilter);
+    if (shortcutTopicFilter !== 'All') params.set('topic', shortcutTopicFilter);
     if (shortcutCategoryFilter !== 'All') params.set('category', shortcutCategoryFilter);
     if (shortcutDifficultyFilter !== 'all') params.set('difficulty', shortcutDifficultyFilter);
     if (shortcutSearch.trim()) params.set('search', shortcutSearch.trim());
@@ -316,6 +402,7 @@ export const PathwayPage: React.FC = () => {
         const list = (json?.shortcuts ?? []) as ShortcutItem[];
         setShortcutItems(list);
         setShortcutSubjects(json?.subjects ?? pathway.subjects);
+        setShortcutHierarchy(json?.hierarchy ?? {});
         setShortcutCategories(json?.categories ?? []);
         setShortcutSummary(json?.summary ?? { totalShortcuts: list.length, masteredShortcuts: 0 });
         setSelectedShortcutId((prev) =>
@@ -337,11 +424,124 @@ export const PathwayPage: React.FC = () => {
     pathway?.key,
     activeMode,
     shortcutSubjectFilter,
+    shortcutChapterFilter,
+    shortcutTopicFilter,
     shortcutCategoryFilter,
     shortcutDifficultyFilter,
     shortcutSearch,
     firebaseUser?.uid,
   ]);
+
+  // Load Practice Mode Options
+  useEffect(() => {
+    if (!pathway || activeMode !== 'practice') return;
+    let active = true;
+    setPracticeLoading(true);
+    setPracticeError(null);
+
+    authRequest(`/api/pathways/${pathway.key}/practice-options`)
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(json?.error || 'Unable to load practice options.');
+        return json as PracticeOptions;
+      })
+      .then((json) => {
+        if (!active) return;
+        setPracticeOptions(json);
+        const firstSubj = json.subjects.find((s) => s.total > 0)?.subject ?? '';
+        const firstChap = json.chapters.find((c) => c.total > 0)?.chapter ?? '';
+        const firstTopic = json.topics.find((t) => t.total > 0)?.topic ?? '';
+        setPracticeSubjects((prev) => (prev.length > 0 ? prev : firstSubj ? [firstSubj] : []));
+        setPracticeChapter((prev) => prev || firstChap);
+        setPracticeTopics((prev) => (prev.length > 0 ? prev : firstTopic ? [firstTopic] : []));
+      })
+      .catch((err) => {
+        if (active) setPracticeError(err instanceof Error ? err.message : 'Unable to load practice options.');
+      })
+      .finally(() => {
+        if (active) setPracticeLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathway?.key, activeMode, firebaseUser?.uid]);
+
+  // Derived cascading chapter/topic options for Learning Mode
+  const lessonChapterOptions = useMemo(() => {
+    if (lessonSubjectFilter === 'All') {
+      return Array.from(
+        new Set(Object.values(lessonHierarchy).flatMap((chaps) => Object.keys(chaps)))
+      ).sort();
+    }
+    return Object.keys(lessonHierarchy[lessonSubjectFilter] ?? {}).sort();
+  }, [lessonHierarchy, lessonSubjectFilter]);
+
+  const lessonTopicOptions = useMemo(() => {
+    const chaps =
+      lessonSubjectFilter === 'All'
+        ? Object.values(lessonHierarchy)
+        : [lessonHierarchy[lessonSubjectFilter] ?? {}];
+    const topics = chaps.flatMap((chapMap) => {
+      if (lessonChapterFilter === 'All') {
+        return Object.values(chapMap).flat();
+      }
+      return chapMap[lessonChapterFilter] ?? [];
+    });
+    return Array.from(new Set(topics)).sort();
+  }, [lessonHierarchy, lessonSubjectFilter, lessonChapterFilter]);
+
+  // Derived cascading chapter/topic options for Shortcuts Mode
+  const shortcutChapterOptions = useMemo(() => {
+    if (shortcutSubjectFilter === 'All') {
+      return Array.from(
+        new Set(Object.values(shortcutHierarchy).flatMap((chaps) => Object.keys(chaps)))
+      ).sort();
+    }
+    return Object.keys(shortcutHierarchy[shortcutSubjectFilter] ?? {}).sort();
+  }, [shortcutHierarchy, shortcutSubjectFilter]);
+
+  const shortcutTopicOptions = useMemo(() => {
+    const chaps =
+      shortcutSubjectFilter === 'All'
+        ? Object.values(shortcutHierarchy)
+        : [shortcutHierarchy[shortcutSubjectFilter] ?? {}];
+    const topics = chaps.flatMap((chapMap) => {
+      if (shortcutChapterFilter === 'All') {
+        return Object.values(chapMap).flat();
+      }
+      return chapMap[shortcutChapterFilter] ?? [];
+    });
+    return Array.from(new Set(topics)).sort();
+  }, [shortcutHierarchy, shortcutSubjectFilter, shortcutChapterFilter]);
+
+  // Live available matching count for Practice Mode
+  const practiceMatchCount = useMemo(() => {
+    if (!practiceOptions) return 0;
+    const countFor = (row: { total: number; easy: number; medium: number; hard: number }) =>
+      practiceDifficulty === 'all' ? row.total : row[practiceDifficulty];
+
+    if (practiceKind === 'subject') {
+      return practiceOptions.subjects
+        .filter((s) => practiceSubjects.includes(s.subject))
+        .reduce((sum, s) => sum + countFor(s), 0);
+    }
+    if (practiceKind === 'chapter') {
+      return practiceOptions.chapters
+        .filter((c) => c.chapter === practiceChapter)
+        .reduce((sum, c) => sum + countFor(c), 0);
+    }
+    if (practiceKind === 'topic') {
+      const targetTopic = practiceTopics[0];
+      return practiceOptions.topics
+        .filter((t) => t.topic === targetTopic)
+        .reduce((sum, t) => sum + countFor(t), 0);
+    }
+    return practiceOptions.topics
+      .filter((t) => practiceTopics.includes(t.topic))
+      .reduce((sum, t) => sum + countFor(t), 0);
+  }, [practiceOptions, practiceKind, practiceSubjects, practiceChapter, practiceTopics, practiceDifficulty]);
 
   if (!pathway) {
     return (
@@ -369,10 +569,6 @@ export const PathwayPage: React.FC = () => {
   const PathwayIcon = ICON_MAP[pathway.iconKey] ?? Award;
   const selectedLesson = lessons.find((l) => l.id === selectedLessonId) ?? null;
   const selectedShortcut = shortcutItems.find((s) => s.id === selectedShortcutId) ?? null;
-
-  const filteredExams = (overview?.exams ?? []).filter((ex) =>
-    examTypeFilter === 'all' ? true : ex.examType === examTypeFilter
-  );
 
   const toggleLessonComplete = async (lesson: LessonItem) => {
     if (!firebaseUser) {
@@ -483,11 +679,7 @@ export const PathwayPage: React.FC = () => {
     }
   };
 
-  const handleShortcutPracticePick = (
-    shortcut: ShortcutItem,
-    qIdx: number,
-    option: string
-  ) => {
+  const handleShortcutPracticePick = (shortcut: ShortcutItem, qIdx: number, option: string) => {
     const key = `${shortcut.id}-${qIdx}`;
     if (shortcutAnswers[key]) return;
     const nextAnswers = { ...shortcutAnswers, [key]: option };
@@ -513,6 +705,75 @@ export const PathwayPage: React.FC = () => {
     }
   };
 
+  const startPracticeSession = async () => {
+    if (!firebaseUser) {
+      setActionMessage({ type: 'error', text: 'Please sign in to launch a Practice Mode session.' });
+      return;
+    }
+    setStartingPractice(true);
+    setActionMessage(null);
+    try {
+      const body = {
+        practiceKind,
+        subjects: practiceKind === 'subject' ? practiceSubjects : [],
+        chapter: practiceKind === 'chapter' ? practiceChapter : '',
+        topics:
+          practiceKind === 'topic'
+            ? practiceTopics.slice(0, 1)
+            : practiceKind === 'mixed'
+              ? practiceTopics
+              : [],
+        difficulty: practiceDifficulty,
+        questionCount: practiceCount,
+      };
+      const res = await authFetch(`/api/pathways/${pathway.key}/practice/start`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error || 'Unable to start practice session.');
+      navigate(`/exam/${json.attemptId}`);
+    } catch (err) {
+      setActionMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to start practice session.',
+      });
+    } finally {
+      setStartingPractice(false);
+    }
+  };
+
+  const startFullSyllabusExam = async () => {
+    if (!firebaseUser) {
+      setActionMessage({
+        type: 'error',
+        text: 'Please sign in to start a full-syllabus examination.',
+      });
+      return;
+    }
+    setStartingFullExam(true);
+    setActionMessage(null);
+    try {
+      // Strictly NO topic, chapter, or subject filters sent!
+      const res = await authFetch(`/api/pathways/${pathway.key}/exams/start-full-syllabus`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(json?.error || 'Unable to generate full-syllabus examination.');
+      }
+      navigate(`/exam/${json.attemptId}`);
+    } catch (err) {
+      setActionMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Unable to start examination.',
+      });
+    } finally {
+      setStartingFullExam(false);
+    }
+  };
+
   const switchMode = (mode: ModeKey) => {
     setActionMessage(null);
     navigate(`/pathways/${pathway.key}/${mode}`);
@@ -526,6 +787,11 @@ export const PathwayPage: React.FC = () => {
     shortcutSummary.totalShortcuts > 0
       ? Math.round((shortcutSummary.masteredShortcuts / shortcutSummary.totalShortcuts) * 100)
       : 0;
+
+  const fullSyllabusPapers = (overview?.exams ?? []).filter(
+    (ex) => ex.examType === 'full_mock' || ex.examType === 'previous_paper'
+  );
+  const bp = overview?.blueprintReadiness?.blueprint ?? pathway.examBlueprint;
 
   return (
     <AppShell
@@ -581,9 +847,9 @@ export const PathwayPage: React.FC = () => {
                 </div>
                 <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-center">
                   <p className="font-mono text-lg font-semibold text-[#102A43] tabular-nums">
-                    {overview.stats.examsCount}
+                    {overview.stats.verifiedQuestionsCount}
                   </p>
-                  <p className="text-[10px] text-slate-500">Mock Tests</p>
+                  <p className="text-[10px] text-slate-500">Verified Qs</p>
                 </div>
                 <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-center">
                   <p className="font-mono text-lg font-semibold text-[#16A34A] tabular-nums">
@@ -595,28 +861,31 @@ export const PathwayPage: React.FC = () => {
             )}
           </div>
 
-          {/* 3 Primary Learning Sections */}
-          <div className="mt-6 grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* 4 Clear Independent Navigation Modes */}
+          <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
             {[
               {
                 key: 'learn' as ModeKey,
-                step: 'Section A',
                 title: 'Learning Mode',
-                desc: 'Concept lessons, formulas, examples & revision notes',
+                desc: 'Subject → Chapter → Topic concepts & examples',
                 icon: BookOpen,
               },
               {
                 key: 'shortcuts' as ModeKey,
-                step: 'Section B',
                 title: 'Shortcuts & Tricks',
-                desc: 'Fast solving techniques with 3 practice questions each',
+                desc: 'Subject → Chapter → Topic fast techniques',
                 icon: Sparkles,
               },
               {
+                key: 'practice' as ModeKey,
+                title: 'Practice Mode',
+                desc: 'Topic, chapter, mixed-topic & subject drills',
+                icon: Target,
+              },
+              {
                 key: 'exams' as ModeKey,
-                step: 'Section C',
                 title: 'Exam Mode',
-                desc: 'Timed mocks, custom tests & isolated analytics',
+                desc: 'Full-syllabus examination simulation only',
                 icon: ClipboardList,
               },
             ].map((tab) => {
@@ -635,19 +904,14 @@ export const PathwayPage: React.FC = () => {
                 >
                   <div
                     className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                      isActive ? 'bg-white/15 text-white' : 'bg-white text-[#2563EB] border border-slate-200'
+                      isActive
+                        ? 'bg-white/15 text-white'
+                        : 'bg-white text-[#2563EB] border border-slate-200'
                     }`}
                   >
                     <Icon className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <p
-                      className={`text-[10px] font-semibold uppercase tracking-wider ${
-                        isActive ? 'text-blue-200' : 'text-slate-500'
-                      }`}
-                    >
-                      {tab.step}
-                    </p>
                     <p className="font-display text-sm font-bold truncate">{tab.title}</p>
                     <p className={`text-xs mt-0.5 ${isActive ? 'text-slate-200' : 'text-slate-500'}`}>
                       {tab.desc}
@@ -693,10 +957,9 @@ export const PathwayPage: React.FC = () => {
         </div>
       )}
 
-      {/* ── SECTION A: LEARNING MODE ───────────────────────────────────── */}
+      {/* ── LEARNING MODE (Subject → Chapter → Topic) ──────────────────── */}
       {activeMode === 'learn' && (
         <div className="space-y-5">
-          {/* Progress + Filters */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
@@ -704,7 +967,8 @@ export const PathwayPage: React.FC = () => {
                   Conceptual Learning Progress
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {lessonSummary.completedLessons} of {lessonSummary.totalLessons} published lessons completed
+                  Select Subject → Chapter → Topic · {lessonSummary.completedLessons} of{' '}
+                  {lessonSummary.totalLessons} lessons completed
                 </p>
               </div>
               <span className="font-mono text-sm font-semibold text-[#2563EB] tabular-nums">
@@ -718,16 +982,47 @@ export const PathwayPage: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-1">
               <select
                 value={lessonSubjectFilter}
-                onChange={(e) => setLessonSubjectFilter(e.target.value)}
+                onChange={(e) => {
+                  setLessonSubjectFilter(e.target.value);
+                  setLessonChapterFilter('All');
+                  setLessonTopicFilter('All');
+                }}
                 className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
               >
                 <option value="All">All Subjects</option>
                 {(lessonSubjects.length ? lessonSubjects : pathway.subjects).map((subj) => (
                   <option key={subj} value={subj}>
                     {subj}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={lessonChapterFilter}
+                onChange={(e) => {
+                  setLessonChapterFilter(e.target.value);
+                  setLessonTopicFilter('All');
+                }}
+                className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
+              >
+                <option value="All">All Chapters</option>
+                {lessonChapterOptions.map((ch) => (
+                  <option key={ch} value={ch}>
+                    {ch}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={lessonTopicFilter}
+                onChange={(e) => setLessonTopicFilter(e.target.value)}
+                className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
+              >
+                <option value="All">All Topics</option>
+                {lessonTopicOptions.map((tp) => (
+                  <option key={tp} value={tp}>
+                    {tp}
                   </option>
                 ))}
               </select>
@@ -747,7 +1042,7 @@ export const PathwayPage: React.FC = () => {
                   type="text"
                   value={lessonSearch}
                   onChange={(e) => setLessonSearch(e.target.value)}
-                  placeholder="Search lessons or topics..."
+                  placeholder="Search lessons..."
                   className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
                 />
               </div>
@@ -773,21 +1068,30 @@ export const PathwayPage: React.FC = () => {
               </h3>
               <p className="text-sm text-slate-600 max-w-xl mx-auto">
                 {pathway.category === 'dav_olympiad'
-                  ? 'To preserve strict syllabus accuracy, DAV Olympiad lessons are only published once the administrator uploads and approves the official Jan 2027 syllabus topics.'
-                  : 'Try adjusting your filters or check back once the administrator publishes additional lessons for this pathway.'}
+                  ? 'To preserve strict syllabus accuracy, DAV Olympiad lessons are only published once the official syllabus topics are uploaded and approved. You can still practice verified questions in Practice Mode or take full-syllabus papers in Exam Mode.'
+                  : 'Try clearing your filters or check back once the administrator publishes lessons for this topic.'}
               </p>
-              <button
-                type="button"
-                onClick={() => switchMode('shortcuts')}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>Explore Shortcuts &amp; Tricks</span>
-              </button>
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => switchMode('shortcuts')}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>Shortcuts &amp; Tricks</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchMode('practice')}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-[#102A43] bg-white border border-slate-200 hover:bg-slate-50 rounded-lg"
+                >
+                  <Target className="w-4 h-4" />
+                  <span>Practice Mode</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* Lesson List */}
               <div className="lg:col-span-4 space-y-2.5">
                 {lessons.map((lesson) => {
                   const active = selectedLesson?.id === lesson.id;
@@ -831,7 +1135,6 @@ export const PathwayPage: React.FC = () => {
                 })}
               </div>
 
-              {/* Lesson Reader */}
               {selectedLesson && (
                 <article className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-6">
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-100 pb-4">
@@ -870,7 +1173,6 @@ export const PathwayPage: React.FC = () => {
                     </button>
                   </div>
 
-                  {/* Concept Explanation */}
                   <div className="space-y-2">
                     <h4 className="font-display text-sm font-bold text-[#102A43] uppercase tracking-wide">
                       Concept Explanation
@@ -880,7 +1182,6 @@ export const PathwayPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Optional Diagram */}
                   {selectedLesson.diagramUrl && (
                     <figure className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2">
                       <img
@@ -896,7 +1197,6 @@ export const PathwayPage: React.FC = () => {
                     </figure>
                   )}
 
-                  {/* Definitions & Formulas */}
                   {selectedLesson.definitionsAndFormulas.length > 0 && (
                     <div className="space-y-2.5">
                       <h4 className="font-display text-sm font-bold text-[#102A43] uppercase tracking-wide">
@@ -920,7 +1220,6 @@ export const PathwayPage: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Step-by-Step Solved Examples */}
                   {selectedLesson.solvedExamples.length > 0 && (
                     <div className="space-y-3">
                       <h4 className="font-display text-sm font-bold text-[#102A43] uppercase tracking-wide">
@@ -946,7 +1245,6 @@ export const PathwayPage: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Conceptual Questions */}
                   {selectedLesson.conceptualQuestions.length > 0 && (
                     <div className="space-y-3">
                       <h4 className="font-display text-sm font-bold text-[#102A43] uppercase tracking-wide">
@@ -957,10 +1255,7 @@ export const PathwayPage: React.FC = () => {
                         const picked = lessonAnswers[ansKey];
                         const isRight = picked === cq.correctAnswer;
                         return (
-                          <div
-                            key={qIdx}
-                            className="p-4 rounded-xl border border-slate-200 space-y-3"
-                          >
+                          <div key={qIdx} className="p-4 rounded-xl border border-slate-200 space-y-3">
                             <p className="text-sm font-semibold text-[#102A43]">
                               Q{qIdx + 1}. <MathText text={cq.question} />
                             </p>
@@ -1017,7 +1312,6 @@ export const PathwayPage: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Revision Notes */}
                   {selectedLesson.revisionNotes && (
                     <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-1">
                       <p className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
@@ -1036,10 +1330,9 @@ export const PathwayPage: React.FC = () => {
         </div>
       )}
 
-      {/* ── SECTION B: SHORTCUTS & TRICKS ──────────────────────────────── */}
+      {/* ── SHORTCUTS & TRICKS (Subject → Chapter → Topic) ─────────────── */}
       {activeMode === 'shortcuts' && (
         <div className="space-y-5">
-          {/* Mastery + Filters */}
           <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
@@ -1047,7 +1340,8 @@ export const PathwayPage: React.FC = () => {
                   Shortcut Library Mastery
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {shortcutSummary.masteredShortcuts} of {shortcutSummary.totalShortcuts} shortcuts mastered
+                  Select Subject → Chapter → Topic · {shortcutSummary.masteredShortcuts} of{' '}
+                  {shortcutSummary.totalShortcuts} mastered
                 </p>
               </div>
               <span className="font-mono text-sm font-semibold text-[#16A34A] tabular-nums">
@@ -1061,16 +1355,47 @@ export const PathwayPage: React.FC = () => {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 pt-1">
               <select
                 value={shortcutSubjectFilter}
-                onChange={(e) => setShortcutSubjectFilter(e.target.value)}
+                onChange={(e) => {
+                  setShortcutSubjectFilter(e.target.value);
+                  setShortcutChapterFilter('All');
+                  setShortcutTopicFilter('All');
+                }}
                 className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
               >
                 <option value="All">All Subjects</option>
                 {(shortcutSubjects.length ? shortcutSubjects : pathway.subjects).map((subj) => (
                   <option key={subj} value={subj}>
                     {subj}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={shortcutChapterFilter}
+                onChange={(e) => {
+                  setShortcutChapterFilter(e.target.value);
+                  setShortcutTopicFilter('All');
+                }}
+                className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
+              >
+                <option value="All">All Chapters</option>
+                {shortcutChapterOptions.map((ch) => (
+                  <option key={ch} value={ch}>
+                    {ch}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={shortcutTopicFilter}
+                onChange={(e) => setShortcutTopicFilter(e.target.value)}
+                className="px-3 py-2 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
+              >
+                <option value="All">All Topics</option>
+                {shortcutTopicOptions.map((tp) => (
+                  <option key={tp} value={tp}>
+                    {tp}
                   </option>
                 ))}
               </select>
@@ -1102,7 +1427,7 @@ export const PathwayPage: React.FC = () => {
                   type="text"
                   value={shortcutSearch}
                   onChange={(e) => setShortcutSearch(e.target.value)}
-                  placeholder="Search shortcuts..."
+                  placeholder="Search..."
                   className="w-full pl-9 pr-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
                 />
               </div>
@@ -1132,7 +1457,6 @@ export const PathwayPage: React.FC = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* Shortcut List */}
               <div className="lg:col-span-4 space-y-2.5">
                 {shortcutItems.map((sc) => {
                   const active = selectedShortcut?.id === sc.id;
@@ -1187,10 +1511,8 @@ export const PathwayPage: React.FC = () => {
                 })}
               </div>
 
-              {/* Shortcut Reader — All 10 Required Fields */}
               {selectedShortcut && (
                 <article className="lg:col-span-8 bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-6">
-                  {/* 1. Title & Header */}
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-100 pb-4">
                     <div>
                       <p className="text-xs font-medium text-[#2563EB]">
@@ -1216,13 +1538,10 @@ export const PathwayPage: React.FC = () => {
                       } disabled:opacity-50`}
                     >
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>
-                        {selectedShortcut.isMastered ? 'Mastered' : 'Mark Mastered'}
-                      </span>
+                      <span>{selectedShortcut.isMastered ? 'Mastered' : 'Mark Mastered'}</span>
                     </button>
                   </div>
 
-                  {/* 2. Applicable Concept */}
                   <div className="space-y-1">
                     <h4 className="font-display text-xs font-bold text-slate-500 uppercase tracking-wider">
                       Applicable Concept
@@ -1232,7 +1551,6 @@ export const PathwayPage: React.FC = () => {
                     </p>
                   </div>
 
-                  {/* 3 & 4. Conventional Method vs Shortcut Technique */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
                       <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wide">
@@ -1253,7 +1571,6 @@ export const PathwayPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* 5. Formula / Principle */}
                   <div className="p-4 rounded-xl bg-[#102A43] text-white space-y-1">
                     <p className="text-[11px] font-semibold text-blue-200 uppercase tracking-wider">
                       Formula / Core Principle
@@ -1263,7 +1580,6 @@ export const PathwayPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* 6. Step-by-Step Explanation */}
                   <div className="space-y-1.5">
                     <h4 className="font-display text-xs font-bold text-slate-500 uppercase tracking-wider">
                       Step-by-Step Explanation
@@ -1273,7 +1589,6 @@ export const PathwayPage: React.FC = () => {
                     </p>
                   </div>
 
-                  {/* 7. Solved Example */}
                   <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-1.5">
                     <h4 className="text-xs font-bold text-[#16A34A] uppercase tracking-wide">
                       Solved Example
@@ -1283,7 +1598,6 @@ export const PathwayPage: React.FC = () => {
                     </p>
                   </div>
 
-                  {/* 8. Three Practice Questions */}
                   <div className="space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="font-display text-sm font-bold text-[#102A43] uppercase tracking-wide">
@@ -1302,10 +1616,7 @@ export const PathwayPage: React.FC = () => {
                       const picked = shortcutAnswers[key];
                       const isRight = picked === pq.correctAnswer;
                       return (
-                        <div
-                          key={qIdx}
-                          className="p-4 rounded-xl border border-slate-200 space-y-3"
-                        >
+                        <div key={qIdx} className="p-4 rounded-xl border border-slate-200 space-y-3">
                           <p className="text-sm font-semibold text-[#102A43]">
                             Practice {qIdx + 1}: <MathText text={pq.prompt} />
                           </p>
@@ -1360,7 +1671,6 @@ export const PathwayPage: React.FC = () => {
                     })}
                   </div>
 
-                  {/* 9. Common Mistakes */}
                   <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-1">
                     <h4 className="text-xs font-bold text-amber-900 uppercase tracking-wide flex items-center gap-1.5">
                       <AlertTriangle className="w-4 h-4" />
@@ -1371,7 +1681,6 @@ export const PathwayPage: React.FC = () => {
                     </p>
                   </div>
 
-                  {/* 10. When Applicable vs When Not Applicable */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="p-4 rounded-xl bg-emerald-50/50 border border-emerald-200 space-y-1">
                       <h4 className="text-xs font-bold text-[#16A34A] uppercase tracking-wide">
@@ -1397,63 +1706,382 @@ export const PathwayPage: React.FC = () => {
         </div>
       )}
 
-      {/* ── SECTION C: EXAM MODE ───────────────────────────────────────── */}
+      {/* ── PRACTICE MODE (Topic / Chapter / Mixed / Subject) ──────────── */}
+      {activeMode === 'practice' && (
+        <div className="space-y-6">
+          <div className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-lg font-bold text-[#102A43]">
+                  Targeted Practice Mode · {pathway.shortName}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 mt-0.5">
+                  Practice individual topics, chapters, mixed topics, or full subjects at your own pace. Separate from full-syllabus Exam Mode.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => switchMode('exams')}
+                className="text-xs font-semibold text-[#2563EB] hover:underline whitespace-nowrap shrink-0"
+              >
+                Looking for Full-Syllabus Exam? →
+              </button>
+            </div>
+
+            {/* 4 Practice Kinds */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {[
+                { key: 'topic' as PracticeKind, label: 'Topic-wise Practice', desc: 'Drill one focused topic' },
+                { key: 'chapter' as PracticeKind, label: 'Chapter-wise Practice', desc: 'Cover one full chapter' },
+                { key: 'mixed' as PracticeKind, label: 'Mixed-Topic Practice', desc: 'Combine multiple topics' },
+                { key: 'subject' as PracticeKind, label: 'Subject-wise Practice', desc: 'One or more subjects' },
+              ].map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setPracticeKind(opt.key)}
+                  className={`text-left p-3.5 rounded-xl border transition-all ${
+                    practiceKind === opt.key
+                      ? 'bg-blue-50 border-[#2563EB] text-[#102A43]'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <p className="text-sm font-bold">{opt.label}</p>
+                  <p className="text-xs text-slate-500 mt-0.5">{opt.desc}</p>
+                </button>
+              ))}
+            </div>
+
+            {practiceError && (
+              <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-[#DC2626]">
+                {practiceError}
+              </div>
+            )}
+
+            {practiceLoading ? (
+              <div className="h-44 bg-slate-100 rounded-xl animate-pulse" />
+            ) : !practiceOptions || practiceOptions.totalVerifiedQuestions === 0 ? (
+              <div className="py-10 text-center space-y-2 border border-dashed border-slate-200 rounded-xl">
+                <Target className="w-8 h-8 text-slate-300 mx-auto" />
+                <p className="text-sm font-semibold text-[#102A43]">
+                  No verified practice questions yet for {pathway.shortName}
+                </p>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Practice drills will activate automatically once verified questions are uploaded for this pathway.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {/* Selection area based on practiceKind */}
+                {practiceKind === 'subject' && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-slate-600 uppercase tracking-wider">
+                      Select Subjects ({practiceSubjects.length} selected)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {practiceOptions.subjects.map((s) => {
+                        const checked = practiceSubjects.includes(s.subject);
+                        return (
+                          <button
+                            key={s.subject}
+                            type="button"
+                            disabled={s.total === 0}
+                            onClick={() =>
+                              setPracticeSubjects((prev) =>
+                                prev.includes(s.subject)
+                                  ? prev.filter((item) => item !== s.subject)
+                                  : [...prev, s.subject]
+                              )
+                            }
+                            className={`p-3 rounded-lg border text-left flex items-center justify-between gap-2 text-sm transition-colors ${
+                              checked
+                                ? 'bg-blue-50 border-[#2563EB] text-[#102A43] font-semibold'
+                                : 'bg-white border-slate-200 text-[#172B4D] hover:bg-slate-50'
+                            } disabled:opacity-40`}
+                          >
+                            <span className="truncate">{s.subject}</span>
+                            <span className="font-mono text-xs text-slate-500 tabular-nums">
+                              {s.total} Qs
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {practiceKind === 'chapter' && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-slate-600 uppercase tracking-wider">
+                      Select Chapter
+                    </p>
+                    <select
+                      value={practiceChapter}
+                      onChange={(e) => setPracticeChapter(e.target.value)}
+                      className="w-full max-w-lg px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
+                    >
+                      {practiceOptions.chapters.map((ch) => (
+                        <option key={`${ch.subject}-${ch.chapter}`} value={ch.chapter}>
+                          {ch.subject} · {ch.chapter} ({ch.total} Qs)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {practiceKind === 'topic' && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-bold text-slate-600 uppercase tracking-wider">
+                      Select One Topic
+                    </p>
+                    <select
+                      value={practiceTopics[0] ?? ''}
+                      onChange={(e) => setPracticeTopics(e.target.value ? [e.target.value] : [])}
+                      className="w-full max-w-lg px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30"
+                    >
+                      {practiceOptions.topics.map((t) => (
+                        <option key={`${t.subject}-${t.topic}`} value={t.topic}>
+                          {t.subject} · {t.topic} ({t.total} Qs)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {practiceKind === 'mixed' && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-600 uppercase tracking-wider">
+                        Select Multiple Topics ({practiceTopics.length} selected)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setPracticeTopics([])}
+                        className="text-xs font-semibold text-slate-500 hover:text-[#102A43]"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    <div className="max-h-64 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 p-1">
+                      {practiceOptions.topics.map((t) => {
+                        const checked = practiceTopics.includes(t.topic);
+                        return (
+                          <button
+                            key={`${t.subject}-${t.topic}`}
+                            type="button"
+                            onClick={() =>
+                              setPracticeTopics((prev) =>
+                                prev.includes(t.topic)
+                                  ? prev.filter((item) => item !== t.topic)
+                                  : [...prev, t.topic]
+                              )
+                            }
+                            className={`p-2.5 rounded-lg border text-left text-xs transition-colors flex items-center justify-between gap-2 ${
+                              checked
+                                ? 'bg-blue-50 border-[#2563EB] text-[#102A43] font-semibold'
+                                : 'bg-white border-slate-200 text-[#172B4D] hover:bg-slate-50'
+                            }`}
+                          >
+                            <span className="truncate">
+                              <span className="text-slate-400">{t.subject}: </span>
+                              {t.topic}
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-500 tabular-nums shrink-0">
+                              {t.total}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* Difficulty & Question Count */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 pt-2 border-t border-slate-100">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider">
+                      Difficulty Level
+                    </label>
+                    <select
+                      value={practiceDifficulty}
+                      onChange={(e) =>
+                        setPracticeDifficulty(e.target.value as 'all' | 'easy' | 'medium' | 'hard')
+                      }
+                      className="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-lg bg-white"
+                    >
+                      <option value="all">All Difficulties</option>
+                      <option value="easy">Easy</option>
+                      <option value="medium">Medium</option>
+                      <option value="hard">Hard</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-bold text-slate-600 uppercase tracking-wider">
+                      Question Count
+                    </label>
+                    <div className="flex items-center gap-2">
+                      {[5, 10, 15, 20, 30].map((num) => (
+                        <button
+                          key={num}
+                          type="button"
+                          onClick={() => setPracticeCount(num)}
+                          className={`flex-1 py-2 text-xs font-mono font-semibold rounded-lg border transition-colors ${
+                            practiceCount === num
+                              ? 'bg-[#102A43] text-white border-[#102A43]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {num}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col justify-end">
+                    <button
+                      type="button"
+                      disabled={startingPractice || practiceMatchCount === 0}
+                      onClick={startPracticeSession}
+                      className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors disabled:opacity-50"
+                    >
+                      <PlayCircle className="w-4 h-4" />
+                      <span>
+                        {startingPractice
+                          ? 'Preparing...'
+                          : `Start Practice (${Math.min(practiceCount, practiceMatchCount)} Qs)`}
+                      </span>
+                    </button>
+                    <p className="text-[11px] text-slate-500 mt-1 text-center sm:text-left">
+                      {practiceMatchCount} matching verified question{practiceMatchCount === 1 ? '' : 's'} available
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── EXAM MODE — COMPLETE FULL SYLLABUS ONLY ────────────────────── */}
       {activeMode === 'exams' && (
         <div className="space-y-6">
-          {/* Strict Exam Integrity Banner */}
-          <div className="bg-[#102A43] text-white rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <ShieldCheck className="w-5 h-5 text-blue-300 shrink-0 mt-0.5" />
-              <div>
-                <h3 className="font-display text-base font-bold text-white">
-                  Strict Examination Simulation Mode
-                </h3>
-                <p className="text-xs sm:text-sm text-slate-300 mt-0.5">
-                  During active examinations, zero hints, shortcuts, or explanations are displayed. Complete your submission to unlock detailed pathway-isolated analytics.
+          {/* Prescribed Full-Syllabus Exam Card (NO topic selection!) */}
+          <section className="bg-[#102A43] text-white rounded-xl p-5 sm:p-6 space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <ShieldCheck className="w-6 h-6 text-blue-300 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-[11px] font-semibold text-blue-200 uppercase tracking-wider">
+                    Complete Prescribed Syllabus Only · No Topic Selection
+                  </p>
+                  <h3 className="font-display text-xl font-bold text-white mt-0.5">
+                    {bp.title}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-300 mt-1 max-w-2xl">
+                    {bp.patternNote} Questions are randomly selected across all subjects with anti-repetition and balanced difficulty. Zero hints, shortcuts, or explanations appear during the examination.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={
+                  startingFullExam || !(overview?.blueprintReadiness?.canStartFullSyllabus ?? false)
+                }
+                onClick={startFullSyllabusExam}
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-[#102A43] bg-white hover:bg-slate-100 rounded-lg whitespace-nowrap shrink-0 disabled:opacity-50"
+              >
+                <PlayCircle className="w-4 h-4" />
+                <span>
+                  {startingFullExam
+                    ? 'Generating Exam...'
+                    : 'Start Full-Syllabus Examination'}
+                </span>
+              </button>
+            </div>
+
+            {/* Prescribed Pattern Summary */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+              <div className="bg-white/10 rounded-lg px-3.5 py-2.5">
+                <p className="text-[11px] text-blue-200">Total Questions</p>
+                <p className="font-mono text-lg font-semibold text-white tabular-nums">
+                  {bp.totalQuestions}
+                </p>
+              </div>
+              <div className="bg-white/10 rounded-lg px-3.5 py-2.5">
+                <p className="text-[11px] text-blue-200 flex items-center gap-1">
+                  <Clock className="w-3 h-3" /> Duration
+                </p>
+                <p className="font-mono text-lg font-semibold text-white tabular-nums">
+                  {bp.durationMinutes} min
+                </p>
+              </div>
+              <div className="bg-white/10 rounded-lg px-3.5 py-2.5">
+                <p className="text-[11px] text-blue-200">Marking Scheme</p>
+                <p className="font-mono text-lg font-semibold text-white tabular-nums">
+                  +{bp.correctMarks} / {bp.incorrectMarks}
+                </p>
+              </div>
+              <div className="bg-white/10 rounded-lg px-3.5 py-2.5">
+                <p className="text-[11px] text-blue-200">Difficulty Mix</p>
+                <p className="font-mono text-sm font-semibold text-white tabular-nums mt-1">
+                  {bp.difficultyMix.easy}% E · {bp.difficultyMix.medium}% M · {bp.difficultyMix.hard}% H
                 </p>
               </div>
             </div>
-            <Link
-              to={`/exams/configure?level=${pathway.academicLevel}&grade=${pathway.grades[0]}&category=${pathway.category}`}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold text-[#102A43] bg-white hover:bg-slate-100 rounded-lg whitespace-nowrap shrink-0"
-            >
-              <PlayCircle className="w-4 h-4" />
-              <span>Create Custom Test</span>
-            </Link>
-          </div>
 
-          {/* Pathway Mock Tests */}
-          <section className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="font-display text-lg font-bold text-[#102A43]">
-                  Published {pathway.shortName} Mock Tests
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Strictly scoped to {pathway.targetLearners}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { key: 'all', label: 'All' },
-                  { key: 'full_mock', label: 'Full Mock' },
-                  { key: 'subject_wise', label: 'Subject-wise' },
-                  { key: 'chapter_wise', label: 'Chapter-wise' },
-                ].map((f) => (
+            {/* Prescribed Subject-wise Blueprint */}
+            <div className="bg-white/5 border border-white/10 rounded-xl overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between text-xs">
+                <span className="font-semibold text-blue-100">
+                  Prescribed Subject-wise Distribution
+                </span>
+                <span className="text-slate-300">
+                  Want to drill one topic instead? Use{' '}
                   <button
-                    key={f.key}
                     type="button"
-                    onClick={() => setExamTypeFilter(f.key)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
-                      examTypeFilter === f.key
-                        ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    }`}
+                    onClick={() => switchMode('practice')}
+                    className="underline font-semibold text-white hover:text-blue-200"
                   >
-                    {f.label}
+                    Practice Mode
                   </button>
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-white/10">
+                {(overview?.blueprintReadiness?.sections ?? bp.sections.map((s) => ({
+                  subject: s.subject,
+                  required: s.questionCount,
+                  available: 0,
+                  ready: false,
+                }))).map((sec) => (
+                  <div key={sec.subject} className="p-3 text-center">
+                    <p className="text-[11px] text-slate-300 truncate">{sec.subject}</p>
+                    <p className="font-mono text-base font-semibold text-white tabular-nums mt-0.5">
+                      {sec.required} Qs
+                    </p>
+                    <p
+                      className={`text-[10px] font-medium mt-0.5 ${
+                        sec.ready ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {sec.available} in bank
+                    </p>
+                  </div>
                 ))}
               </div>
+            </div>
+          </section>
+
+          {/* Official / Published Full-Syllabus Papers */}
+          <section className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6 space-y-4">
+            <div>
+              <h3 className="font-display text-lg font-bold text-[#102A43]">
+                Published Full-Syllabus Papers · {pathway.shortName}
+              </h3>
+              <p className="text-xs text-slate-500">
+                Complete prescribed-pattern papers ready for timed simulation
+              </p>
             </div>
 
             {overviewLoading ? (
@@ -1462,21 +2090,19 @@ export const PathwayPage: React.FC = () => {
                   <div key={i} className="h-20 bg-slate-100 rounded-xl animate-pulse" />
                 ))}
               </div>
-            ) : filteredExams.length === 0 ? (
+            ) : fullSyllabusPapers.length === 0 ? (
               <div className="py-10 text-center space-y-2 border border-dashed border-slate-200 rounded-xl">
                 <ClipboardList className="w-8 h-8 text-slate-300 mx-auto" />
                 <p className="text-sm font-semibold text-[#102A43]">
-                  No mock tests published yet for {pathway.shortName}
+                  No full-syllabus papers published yet for {pathway.shortName}
                 </p>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  {overview?.stats.verifiedQuestionsCount
-                    ? `There are ${overview.stats.verifiedQuestionsCount} verified questions ready — launch a randomized custom test above.`
-                    : 'Verified questions and official mock papers will appear here once uploaded and published by the administrator.'}
+                  Official full-syllabus sample papers and mocks will appear here once uploaded and verified for this pathway.
                 </p>
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {filteredExams.map((ex) => (
+                {fullSyllabusPapers.map((ex) => (
                   <div
                     key={ex.id}
                     className="py-4 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -1520,7 +2146,7 @@ export const PathwayPage: React.FC = () => {
 
               {(overview?.subjectPerformance ?? []).length === 0 ? (
                 <p className="text-sm text-slate-500 py-10 text-center">
-                  Complete a {pathway.shortName} examination to unlock pathway-specific analytics.
+                  Complete a {pathway.shortName} examination to unlock subject-wise analytics.
                 </p>
               ) : (
                 <div className="h-64 w-full">
@@ -1553,9 +2179,7 @@ export const PathwayPage: React.FC = () => {
                 <h3 className="font-display text-base font-bold text-[#102A43]">
                   Pathway Weak Topics &amp; Stats
                 </h3>
-                <p className="text-xs text-slate-500">
-                  Isolated performance breakdown
-                </p>
+                <p className="text-xs text-slate-500">Post-submission topic breakdown</p>
               </div>
 
               {overview && (
@@ -1600,7 +2224,6 @@ export const PathwayPage: React.FC = () => {
             </section>
           </div>
 
-          {/* Recent Pathway Results */}
           {(overview?.recentResults ?? []).length > 0 && (
             <section className="bg-white rounded-xl border border-slate-200 p-5 sm:p-6">
               <h3 className="font-display text-base font-bold text-[#102A43] mb-4">

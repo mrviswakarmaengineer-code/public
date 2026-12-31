@@ -1,14 +1,20 @@
+import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
+  attempts,
+  chapters,
+  examQuestions,
   exams,
+  examSections,
   learningLessons,
   lessonProgress,
   questions,
   results,
   shortcutProgress,
   shortcuts,
+  subjects,
   syllabi,
   syllabusTopics,
 } from '../../db/schema.ts';
@@ -419,9 +425,46 @@ studentPathwaysRouter.get(
           .slice(0, 6);
       }
 
+      // Compute blueprint readiness from verified pathway question bank (strictly isolated)
+      const verifiedBySubjectRows = await db
+        .select({
+          subjectName: subjects.name,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(questions)
+        .innerJoin(subjects, eq(questions.subjectId, subjects.id))
+        .where(
+          and(
+            eq(questions.category, pathway.category),
+            inArray(questions.grade, gradeNums),
+            eq(questions.verificationStatus, 'verified')
+          )
+        )
+        .groupBy(subjects.name);
+
+      const availableMap = new Map(verifiedBySubjectRows.map((r) => [r.subjectName, r.count]));
+      const sectionReadiness = pathway.examBlueprint.sections.map((sec) => {
+        const available = availableMap.get(sec.subject) ?? 0;
+        return {
+          subject: sec.subject,
+          required: sec.questionCount,
+          available,
+          ready: available >= sec.questionCount,
+        };
+      });
+      const canStartFullSyllabus =
+        counts.verifiedQuestionsCount >= pathway.examBlueprint.totalQuestions &&
+        sectionReadiness.every((s) => s.ready);
+
       res.json({
         pathway,
         stats: counts,
+        blueprintReadiness: {
+          blueprint: pathway.examBlueprint,
+          sections: sectionReadiness,
+          totalAvailable: counts.verifiedQuestionsCount,
+          canStartFullSyllabus,
+        },
         subjectBreakdown,
         exams: pathwayExams,
         recentResults,
@@ -449,6 +492,8 @@ studentPathwaysRouter.get(
       await safeSeed();
 
       const subjectFilter = typeof req.query.subject === 'string' ? req.query.subject.trim() : '';
+      const chapterFilter = typeof req.query.chapter === 'string' ? req.query.chapter.trim() : '';
+      const topicFilter = typeof req.query.topic === 'string' ? req.query.topic.trim() : '';
       const difficultyFilter =
         typeof req.query.difficulty === 'string' ? req.query.difficulty.trim().toLowerCase() : '';
       const searchFilter =
@@ -460,6 +505,12 @@ studentPathwaysRouter.get(
       ];
       if (subjectFilter && subjectFilter !== 'All') {
         conditions.push(eq(learningLessons.subjectName, subjectFilter));
+      }
+      if (chapterFilter && chapterFilter !== 'All') {
+        conditions.push(eq(learningLessons.chapterName, chapterFilter));
+      }
+      if (topicFilter && topicFilter !== 'All') {
+        conditions.push(eq(learningLessons.topicName, topicFilter));
       }
       if (
         difficultyFilter &&
@@ -508,11 +559,22 @@ studentPathwaysRouter.get(
         .select({
           id: learningLessons.id,
           subjectName: learningLessons.subjectName,
+          chapterName: learningLessons.chapterName,
+          topicName: learningLessons.topicName,
         })
         .from(learningLessons)
         .where(
           and(eq(learningLessons.pathwayKey, pathway.key), eq(learningLessons.isPublished, true))
         );
+
+      const hierarchy: Record<string, Record<string, string[]>> = {};
+      for (const item of allPublishedForPathway) {
+        hierarchy[item.subjectName] ??= {};
+        hierarchy[item.subjectName][item.chapterName] ??= [];
+        if (!hierarchy[item.subjectName][item.chapterName].includes(item.topicName)) {
+          hierarchy[item.subjectName][item.chapterName].push(item.topicName);
+        }
+      }
 
       const totalCompletedAll = allPublishedForPathway.filter((l) => completedSet.has(l.id)).length;
       const availableSubjects = Array.from(
@@ -522,6 +584,7 @@ studentPathwaysRouter.get(
       res.json({
         pathwayKey: pathway.key,
         subjects: availableSubjects,
+        hierarchy,
         summary: {
           totalLessons: allPublishedForPathway.length,
           completedLessons: totalCompletedAll,
@@ -629,6 +692,8 @@ studentPathwaysRouter.get(
       await safeSeed();
 
       const subjectFilter = typeof req.query.subject === 'string' ? req.query.subject.trim() : '';
+      const chapterFilter = typeof req.query.chapter === 'string' ? req.query.chapter.trim() : '';
+      const topicFilter = typeof req.query.topic === 'string' ? req.query.topic.trim() : '';
       const categoryFilter = typeof req.query.category === 'string' ? req.query.category.trim() : '';
       const difficultyFilter =
         typeof req.query.difficulty === 'string' ? req.query.difficulty.trim().toLowerCase() : '';
@@ -641,6 +706,12 @@ studentPathwaysRouter.get(
       ];
       if (subjectFilter && subjectFilter !== 'All') {
         conditions.push(eq(shortcuts.subjectName, subjectFilter));
+      }
+      if (chapterFilter && chapterFilter !== 'All') {
+        conditions.push(eq(shortcuts.chapterName, chapterFilter));
+      }
+      if (topicFilter && topicFilter !== 'All') {
+        conditions.push(eq(shortcuts.topicName, topicFilter));
       }
       if (categoryFilter && categoryFilter !== 'All') {
         conditions.push(eq(shortcuts.category, categoryFilter));
@@ -702,10 +773,21 @@ studentPathwaysRouter.get(
         .select({
           id: shortcuts.id,
           subjectName: shortcuts.subjectName,
+          chapterName: shortcuts.chapterName,
+          topicName: shortcuts.topicName,
           category: shortcuts.category,
         })
         .from(shortcuts)
         .where(and(eq(shortcuts.pathwayKey, pathway.key), eq(shortcuts.isPublished, true)));
+
+      const hierarchy: Record<string, Record<string, string[]>> = {};
+      for (const item of allPublishedForPathway) {
+        hierarchy[item.subjectName] ??= {};
+        hierarchy[item.subjectName][item.chapterName] ??= [];
+        if (!hierarchy[item.subjectName][item.chapterName].includes(item.topicName)) {
+          hierarchy[item.subjectName][item.chapterName].push(item.topicName);
+        }
+      }
 
       const masteredCountAll = allPublishedForPathway.filter(
         (s) => progressMap.get(s.id)?.isMastered
@@ -720,6 +802,7 @@ studentPathwaysRouter.get(
       res.json({
         pathwayKey: pathway.key,
         subjects: availableSubjects,
+        hierarchy,
         categories: availableCategories,
         summary: {
           totalShortcuts: allPublishedForPathway.length,
@@ -849,6 +932,630 @@ studentPathwaysRouter.post(
     } catch (err) {
       console.error('POST /api/pathways/:pathwayKey/shortcuts/:shortcutId/progress error:', err);
       res.status(500).json({ error: 'Unable to save shortcut progress.' });
+    }
+  }
+);
+
+// ── INDEPENDENT PRACTICE MODE & FULL-SYLLABUS EXAM MODE ──────────────────────
+
+function shuffle<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+async function getUserQuestionSeenStats(userId: number, questionIds: number[]) {
+  const stats = new Map<number, { count: number; lastSeenMs: number }>();
+  if (questionIds.length === 0) return stats;
+
+  const rows = await db
+    .select({
+      questionId: examQuestions.questionId,
+      startedAt: attempts.startedAt,
+    })
+    .from(attempts)
+    .innerJoin(examQuestions, eq(attempts.examId, examQuestions.examId))
+    .where(
+      and(
+        eq(attempts.userId, userId),
+        inArray(examQuestions.questionId, questionIds)
+      )
+    );
+
+  for (const r of rows) {
+    const ms = r.startedAt ? new Date(r.startedAt).getTime() : 0;
+    const prev = stats.get(r.questionId) ?? { count: 0, lastSeenMs: 0 };
+    stats.set(r.questionId, {
+      count: prev.count + 1,
+      lastSeenMs: Math.max(prev.lastSeenMs, ms),
+    });
+  }
+  return stats;
+}
+
+function pickBalancedWithAntiRepetition<
+  T extends { id: number; difficulty: string }
+>(
+  pool: T[],
+  count: number,
+  seenStats: Map<number, { count: number; lastSeenMs: number }>,
+  difficultyMix?: { easy: number; medium: number; hard: number }
+): T[] {
+  if (pool.length <= count) {
+    return shuffle(pool);
+  }
+
+  const sortLeastSeen = (list: T[]) =>
+    shuffle(list).sort((a, b) => {
+      const sa = seenStats.get(a.id) ?? { count: 0, lastSeenMs: 0 };
+      const sb = seenStats.get(b.id) ?? { count: 0, lastSeenMs: 0 };
+      if (sa.count !== sb.count) return sa.count - sb.count;
+      return sa.lastSeenMs - sb.lastSeenMs;
+    });
+
+  if (!difficultyMix) {
+    return sortLeastSeen(pool).slice(0, count);
+  }
+
+  const easyPool = sortLeastSeen(pool.filter((q) => q.difficulty === 'easy'));
+  const medPool = sortLeastSeen(pool.filter((q) => q.difficulty === 'medium'));
+  const hardPool = sortLeastSeen(pool.filter((q) => q.difficulty === 'hard'));
+
+  const totalPct = difficultyMix.easy + difficultyMix.medium + difficultyMix.hard || 100;
+  const targetEasy = Math.round((count * difficultyMix.easy) / totalPct);
+  const targetHard = Math.round((count * difficultyMix.hard) / totalPct);
+  const targetMed = Math.max(0, count - targetEasy - targetHard);
+
+  const chosen: T[] = [];
+  const used = new Set<number>();
+
+  const take = (arr: T[], quota: number) => {
+    for (const q of arr) {
+      if (chosen.length >= count || quota <= 0) break;
+      if (used.has(q.id)) continue;
+      chosen.push(q);
+      used.add(q.id);
+      quota -= 1;
+    }
+  };
+
+  take(easyPool, targetEasy);
+  take(medPool, targetMed);
+  take(hardPool, targetHard);
+
+  // Fill remaining slots from least-seen pool regardless of difficulty
+  if (chosen.length < count) {
+    for (const q of sortLeastSeen(pool)) {
+      if (chosen.length >= count) break;
+      if (used.has(q.id)) continue;
+      chosen.push(q);
+      used.add(q.id);
+    }
+  }
+
+  return chosen;
+}
+
+studentPathwaysRouter.get(
+  '/pathways/:pathwayKey/practice-options',
+  optionalAuth,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const pathway = getPathwayByKey(String(req.params.pathwayKey));
+      if (!pathway) {
+        res.status(404).json({ error: 'Examination pathway not found.' });
+        return;
+      }
+
+      const gradeNums = pathway.grades.map(Number);
+      const qRows = await db
+        .select({
+          id: questions.id,
+          subjectId: questions.subjectId,
+          subjectName: subjects.name,
+          chapterName: chapters.name,
+          topic: questions.topic,
+          difficulty: questions.difficulty,
+        })
+        .from(questions)
+        .innerJoin(subjects, eq(questions.subjectId, subjects.id))
+        .leftJoin(chapters, eq(questions.chapterId, chapters.id))
+        .where(
+          and(
+            eq(questions.category, pathway.category),
+            inArray(questions.grade, gradeNums),
+            eq(questions.verificationStatus, 'verified')
+          )
+        );
+
+      const subjectCounts: Record<string, { total: number; easy: number; medium: number; hard: number }> = {};
+      const topicRowsMap = new Map<
+        string,
+        {
+          subject: string;
+          chapter: string;
+          topic: string;
+          total: number;
+          easy: number;
+          medium: number;
+          hard: number;
+        }
+      >();
+
+      for (const s of pathway.subjects) {
+        subjectCounts[s] = { total: 0, easy: 0, medium: 0, hard: 0 };
+      }
+
+      for (const row of qRows) {
+        const subj = row.subjectName;
+        const topicLabel = (row.topic || '').trim() || 'General';
+        const chapterLabel = (row.chapterName || '').trim() || topicLabel;
+        const diff =
+          row.difficulty === 'easy' || row.difficulty === 'hard' ? row.difficulty : 'medium';
+
+        subjectCounts[subj] ??= { total: 0, easy: 0, medium: 0, hard: 0 };
+        subjectCounts[subj].total += 1;
+        subjectCounts[subj][diff] += 1;
+
+        const key = `${subj}::${chapterLabel}::${topicLabel}`;
+        const prev = topicRowsMap.get(key) ?? {
+          subject: subj,
+          chapter: chapterLabel,
+          topic: topicLabel,
+          total: 0,
+          easy: 0,
+          medium: 0,
+          hard: 0,
+        };
+        prev.total += 1;
+        prev[diff] += 1;
+        topicRowsMap.set(key, prev);
+      }
+
+      const chaptersList = Array.from(
+        new Set(Array.from(topicRowsMap.values()).map((t) => `${t.subject}::${t.chapter}`))
+      ).map((pair) => {
+        const [subject, chapter] = pair.split('::');
+        const matching = Array.from(topicRowsMap.values()).filter(
+          (t) => t.subject === subject && t.chapter === chapter
+        );
+        return {
+          subject,
+          chapter,
+          total: matching.reduce((s, m) => s + m.total, 0),
+          easy: matching.reduce((s, m) => s + m.easy, 0),
+          medium: matching.reduce((s, m) => s + m.medium, 0),
+          hard: matching.reduce((s, m) => s + m.hard, 0),
+        };
+      });
+
+      res.json({
+        pathwayKey: pathway.key,
+        totalVerifiedQuestions: qRows.length,
+        subjects: pathway.subjects.map((subject) => ({
+          subject,
+          ...(subjectCounts[subject] ?? { total: 0, easy: 0, medium: 0, hard: 0 }),
+        })),
+        chapters: chaptersList.sort((a, b) => a.subject.localeCompare(b.subject) || a.chapter.localeCompare(b.chapter)),
+        topics: Array.from(topicRowsMap.values()).sort(
+          (a, b) => a.subject.localeCompare(b.subject) || a.topic.localeCompare(b.topic)
+        ),
+      });
+    } catch (err) {
+      console.error('GET /api/pathways/:pathwayKey/practice-options error:', err);
+      res.status(500).json({ error: 'Unable to load practice options right now.' });
+    }
+  }
+);
+
+studentPathwaysRouter.post(
+  '/pathways/:pathwayKey/practice/start',
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const pathway = getPathwayByKey(String(req.params.pathwayKey));
+      if (!pathway) {
+        res.status(404).json({ error: 'Examination pathway not found.' });
+        return;
+      }
+
+      const practiceKindRaw = typeof req.body?.practiceKind === 'string' ? req.body.practiceKind : 'subject';
+      if (!['topic', 'chapter', 'mixed', 'subject'].includes(practiceKindRaw)) {
+        res.status(400).json({ error: 'Invalid practice mode selected.' });
+        return;
+      }
+      const practiceKind = practiceKindRaw as 'topic' | 'chapter' | 'mixed' | 'subject';
+
+      const selectedSubjects = asArray<string>(req.body?.subjects)
+        .map((s) => (typeof s === 'string' ? s.trim() : ''))
+        .filter(Boolean);
+      const selectedChapter =
+        typeof req.body?.chapter === 'string' ? req.body.chapter.trim() : '';
+      const selectedTopics = asArray<string>(req.body?.topics)
+        .map((t) => (typeof t === 'string' ? t.trim() : ''))
+        .filter(Boolean);
+      const difficultyFilter =
+        typeof req.body?.difficulty === 'string' ? req.body.difficulty.trim().toLowerCase() : 'all';
+      const requestedCountRaw = Number(req.body?.questionCount ?? 10);
+      const requestedCount = Number.isFinite(requestedCountRaw)
+        ? Math.max(1, Math.min(60, Math.floor(requestedCountRaw)))
+        : 10;
+
+      const gradeNums = pathway.grades.map(Number);
+      const allPool = await db
+        .select({
+          id: questions.id,
+          subjectId: questions.subjectId,
+          subjectName: subjects.name,
+          chapterName: chapters.name,
+          topic: questions.topic,
+          difficulty: questions.difficulty,
+        })
+        .from(questions)
+        .innerJoin(subjects, eq(questions.subjectId, subjects.id))
+        .leftJoin(chapters, eq(questions.chapterId, chapters.id))
+        .where(
+          and(
+            eq(questions.category, pathway.category),
+            inArray(questions.grade, gradeNums),
+            eq(questions.verificationStatus, 'verified')
+          )
+        );
+
+      let filtered = allPool;
+      if (practiceKind === 'subject') {
+        if (selectedSubjects.length === 0) {
+          res.status(400).json({ error: 'Please select at least one subject to practice.' });
+          return;
+        }
+        filtered = filtered.filter((q) => selectedSubjects.includes(q.subjectName));
+      } else if (practiceKind === 'chapter') {
+        if (!selectedChapter) {
+          res.status(400).json({ error: 'Please select a chapter to practice.' });
+          return;
+        }
+        filtered = filtered.filter((q) => {
+          const ch = (q.chapterName || '').trim() || (q.topic || '').trim() || 'General';
+          const matchesSubject =
+            selectedSubjects.length === 0 || selectedSubjects.includes(q.subjectName);
+          return matchesSubject && ch === selectedChapter;
+        });
+      } else if (practiceKind === 'topic' || practiceKind === 'mixed') {
+        if (selectedTopics.length === 0) {
+          res.status(400).json({ error: 'Please select at least one topic to practice.' });
+          return;
+        }
+        filtered = filtered.filter((q) => {
+          const t = (q.topic || '').trim() || 'General';
+          const matchesSubject =
+            practiceKind === 'topic' && selectedSubjects.length > 0
+              ? selectedSubjects.includes(q.subjectName)
+              : true;
+          return matchesSubject && selectedTopics.includes(t);
+        });
+      }
+
+      if (
+        difficultyFilter !== 'all' &&
+        VALID_DIFFICULTIES.includes(difficultyFilter as (typeof VALID_DIFFICULTIES)[number])
+      ) {
+        filtered = filtered.filter((q) => q.difficulty === difficultyFilter);
+      }
+
+      if (filtered.length === 0) {
+        res.status(400).json({
+          error: 'No verified questions match your selected practice filters in this pathway.',
+        });
+        return;
+      }
+
+      const finalCount = Math.min(requestedCount, filtered.length);
+      const seenStats = await getUserQuestionSeenStats(
+        req.profile!.id,
+        filtered.map((q) => q.id)
+      );
+      const chosen = pickBalancedWithAntiRepetition(filtered, finalCount, seenStats);
+
+      const bp = pathway.examBlueprint;
+      const totalMarks = chosen.length * bp.correctMarks;
+      const practiceLabelMap = {
+        topic: `Topic Practice: ${selectedTopics[0]}`,
+        chapter: `Chapter Practice: ${selectedChapter}`,
+        mixed: `Mixed-Topic Practice (${selectedTopics.length} topics)`,
+        subject: `Subject Practice: ${selectedSubjects.join(', ')}`,
+      };
+      const examTypeMap = {
+        topic: 'topic_wise',
+        chapter: 'chapter_wise',
+        mixed: 'student_custom',
+        subject: 'student_custom',
+      };
+
+      const slug = `practice-${pathway.key}-${req.profile!.id}-${Date.now()}-${crypto
+        .randomBytes(3)
+        .toString('hex')}`;
+      const [createdExam] = await db
+        .insert(exams)
+        .values({
+          title: `${pathway.shortName} · ${practiceLabelMap[practiceKind]}`,
+          slug,
+          description: `Independent ${practiceKind} practice session strictly scoped to ${pathway.name}.`,
+          academicLevel: pathway.academicLevel,
+          grade: Number(pathway.grades[0]),
+          category: pathway.category,
+          examType: examTypeMap[practiceKind],
+          durationMinutes: Math.max(15, Math.ceil(chosen.length * 1.5)),
+          totalMarks,
+          totalQuestions: chosen.length,
+          defaultCorrectMarks: bp.correctMarks,
+          defaultIncorrectMarks: bp.incorrectMarks,
+          defaultUnattemptedMarks: bp.unattemptedMarks,
+          resultReleaseMode: 'immediate',
+          solutionsVisible: true,
+          isPublished: false,
+          isCustomGenerated: true,
+          createdForUserId: req.profile!.id,
+          instructions:
+            'Practice Mode session (untimed). Review detailed explanations and subject/topic accuracy immediately after submission.',
+        })
+        .returning();
+
+      const uniqueSubjects = Array.from(new Set(chosen.map((q) => q.subjectName)));
+      const sectionBySubject = new Map<string, number>();
+      for (let i = 0; i < uniqueSubjects.length; i++) {
+        const subjName = uniqueSubjects[i];
+        const sample = chosen.find((q) => q.subjectName === subjName);
+        const [sec] = await db
+          .insert(examSections)
+          .values({
+            examId: createdExam.id,
+            name: subjName,
+            subjectId: sample?.subjectId ?? null,
+            displayOrder: i + 1,
+          })
+          .returning();
+        sectionBySubject.set(subjName, sec.id);
+      }
+
+      for (let i = 0; i < chosen.length; i++) {
+        const q = chosen[i];
+        await db.insert(examQuestions).values({
+          examId: createdExam.id,
+          sectionId: sectionBySubject.get(q.subjectName) ?? null,
+          questionId: q.id,
+          questionOrder: i + 1,
+        });
+      }
+
+      const now = new Date();
+      const attemptId = crypto.randomUUID();
+      const durationSeconds = 60 * 60 * 12; // untimed practice window
+      await db.insert(attempts).values({
+        id: attemptId,
+        examId: createdExam.id,
+        userId: req.profile!.id,
+        mode: 'practice',
+        status: 'in_progress',
+        startedAt: now,
+        endsAt: new Date(now.getTime() + durationSeconds * 1000),
+        durationSeconds,
+        currentQuestionOrder: 1,
+        configSnapshot: {
+          academicLevel: pathway.academicLevel,
+          grade: Number(pathway.grades[0]),
+          category: pathway.category,
+          selectedSubjects: uniqueSubjects,
+          selectedTopics,
+          totalQuestions: chosen.length,
+          totalMarks,
+          durationMinutes: createdExam.durationMinutes,
+          correctMarks: bp.correctMarks,
+          incorrectMarks: bp.incorrectMarks,
+          capturedAt: now.toISOString(),
+        },
+      });
+
+      res.status(201).json({
+        attemptId,
+        examId: createdExam.id,
+        pathwayKey: pathway.key,
+        mode: 'practice',
+        totalQuestions: chosen.length,
+      });
+    } catch (err) {
+      console.error('POST /api/pathways/:pathwayKey/practice/start error:', err);
+      res.status(500).json({ error: 'Unable to start practice session right now.' });
+    }
+  }
+);
+
+studentPathwaysRouter.post(
+  '/pathways/:pathwayKey/exams/start-full-syllabus',
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const pathway = getPathwayByKey(String(req.params.pathwayKey));
+      if (!pathway) {
+        res.status(404).json({ error: 'Examination pathway not found.' });
+        return;
+      }
+
+      // Main Exam Mode NEVER accepts topic/subject/chapter narrowing
+      if (
+        (Array.isArray(req.body?.topics) && req.body.topics.length > 0) ||
+        (Array.isArray(req.body?.subjects) && req.body.subjects.length > 0) ||
+        (typeof req.body?.chapter === 'string' && req.body.chapter.trim().length > 0)
+      ) {
+        res.status(400).json({
+          error:
+            'Full-syllabus Exam Mode covers the complete prescribed syllabus and does not allow topic or subject selection. Use Practice Mode for targeted sessions.',
+        });
+        return;
+      }
+
+      const bp = pathway.examBlueprint;
+      const gradeNums = pathway.grades.map(Number);
+
+      const allPool = await db
+        .select({
+          id: questions.id,
+          subjectId: questions.subjectId,
+          subjectName: subjects.name,
+          topic: questions.topic,
+          difficulty: questions.difficulty,
+        })
+        .from(questions)
+        .innerJoin(subjects, eq(questions.subjectId, subjects.id))
+        .where(
+          and(
+            eq(questions.category, pathway.category),
+            inArray(questions.grade, gradeNums),
+            eq(questions.verificationStatus, 'verified')
+          )
+        );
+
+      const seenStats = await getUserQuestionSeenStats(
+        req.profile!.id,
+        allPool.map((q) => q.id)
+      );
+
+      const missingSections: string[] = [];
+      const selectedBySection: Array<{
+        subject: string;
+        subjectId: number;
+        items: typeof allPool;
+      }> = [];
+
+      for (const sec of bp.sections) {
+        const subjectPool = allPool.filter((q) => q.subjectName === sec.subject);
+        if (subjectPool.length < sec.questionCount) {
+          missingSections.push(
+            `${sec.subject} (need ${sec.questionCount}, available ${subjectPool.length})`
+          );
+          continue;
+        }
+        const picked = pickBalancedWithAntiRepetition(
+          subjectPool,
+          sec.questionCount,
+          seenStats,
+          bp.difficultyMix
+        );
+        selectedBySection.push({
+          subject: sec.subject,
+          subjectId: picked[0].subjectId,
+          items: picked,
+        });
+      }
+
+      if (missingSections.length > 0) {
+        res.status(409).json({
+          error: `Not enough verified questions yet to generate a complete full-syllabus ${pathway.shortName} examination. Missing: ${missingSections.join(', ')}.`,
+        });
+        return;
+      }
+
+      const totalQuestions = selectedBySection.reduce((sum, s) => sum + s.items.length, 0);
+      const totalMarks = totalQuestions * bp.correctMarks;
+      const slug = `full-mock-${pathway.key}-${req.profile!.id}-${Date.now()}-${crypto
+        .randomBytes(3)
+        .toString('hex')}`;
+
+      const [createdExam] = await db
+        .insert(exams)
+        .values({
+          title: `${bp.title}`,
+          slug,
+          description: bp.patternNote,
+          academicLevel: pathway.academicLevel,
+          grade: Number(pathway.grades[0]),
+          category: pathway.category,
+          examType: 'full_mock',
+          durationMinutes: bp.durationMinutes,
+          totalMarks,
+          totalQuestions,
+          defaultCorrectMarks: bp.correctMarks,
+          defaultIncorrectMarks: bp.incorrectMarks,
+          defaultUnattemptedMarks: bp.unattemptedMarks,
+          difficultyDistribution: bp.difficultyMix,
+          resultReleaseMode: 'immediate',
+          solutionsVisible: true,
+          isPublished: false,
+          isCustomGenerated: true,
+          createdForUserId: req.profile!.id,
+          instructions:
+            'Complete full-syllabus timed examination following the prescribed subject distribution, duration, and marking scheme. No hints, shortcuts, or explanations appear during the examination.',
+        })
+        .returning();
+
+      let order = 1;
+      for (let i = 0; i < selectedBySection.length; i++) {
+        const secData = selectedBySection[i];
+        const [sec] = await db
+          .insert(examSections)
+          .values({
+            examId: createdExam.id,
+            name: secData.subject,
+            subjectId: secData.subjectId,
+            displayOrder: i + 1,
+          })
+          .returning();
+
+        for (const q of secData.items) {
+          await db.insert(examQuestions).values({
+            examId: createdExam.id,
+            sectionId: sec.id,
+            questionId: q.id,
+            questionOrder: order++,
+          });
+        }
+      }
+
+      const now = new Date();
+      const attemptId = crypto.randomUUID();
+      const durationSeconds = bp.durationMinutes * 60;
+
+      await db.insert(attempts).values({
+        id: attemptId,
+        examId: createdExam.id,
+        userId: req.profile!.id,
+        mode: 'timed',
+        status: 'in_progress',
+        startedAt: now,
+        endsAt: new Date(now.getTime() + durationSeconds * 1000),
+        durationSeconds,
+        currentQuestionOrder: 1,
+        configSnapshot: {
+          academicLevel: pathway.academicLevel,
+          grade: Number(pathway.grades[0]),
+          category: pathway.category,
+          selectedSubjects: bp.sections.map((s) => s.subject),
+          totalQuestions,
+          totalMarks,
+          durationMinutes: bp.durationMinutes,
+          correctMarks: bp.correctMarks,
+          incorrectMarks: bp.incorrectMarks,
+          capturedAt: now.toISOString(),
+        },
+      });
+
+      res.status(201).json({
+        attemptId,
+        examId: createdExam.id,
+        pathwayKey: pathway.key,
+        mode: 'timed',
+        totalQuestions,
+        durationMinutes: bp.durationMinutes,
+        sections: selectedBySection.map((s) => ({
+          subject: s.subject,
+          questionCount: s.items.length,
+        })),
+      });
+    } catch (err) {
+      console.error('POST /api/pathways/:pathwayKey/exams/start-full-syllabus error:', err);
+      res.status(500).json({ error: 'Unable to generate full-syllabus examination right now.' });
     }
   }
 );

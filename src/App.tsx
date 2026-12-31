@@ -88,6 +88,14 @@ export default function App() {
             }
           />
           <Route
+            path="/pathways/:pathwayKey/practice"
+            element={
+              <RequireAuth>
+                <PathwayPage />
+              </RequireAuth>
+            }
+          />
+          <Route
             path="/pathways/:pathwayKey/exams"
             element={
               <RequireAuth>
