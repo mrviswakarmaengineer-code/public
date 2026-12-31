@@ -31,7 +31,9 @@ import { AdminQuestionBankPage } from './pages/admin/AdminQuestionBankPage';
 import { AdminExamsPage } from './pages/admin/AdminExamsPage';
 import { AdminImportPage } from './pages/admin/AdminImportPage';
 import { AdminSyllabusPage } from './pages/admin/AdminSyllabusPage';
+import { AdminPathwayContentPage } from './pages/admin/AdminPathwayContentPage';
 import { StudentExamConfigPage } from './pages/StudentExamConfigPage';
+import { PathwayPage } from './pages/PathwayPage';
 
 export default function App() {
   return (
@@ -58,6 +60,38 @@ export default function App() {
             element={
               <RequireAuth>
                 <DashboardPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/pathways/:pathwayKey"
+            element={
+              <RequireAuth>
+                <PathwayPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/pathways/:pathwayKey/learn"
+            element={
+              <RequireAuth>
+                <PathwayPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/pathways/:pathwayKey/shortcuts"
+            element={
+              <RequireAuth>
+                <PathwayPage />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/pathways/:pathwayKey/exams"
+            element={
+              <RequireAuth>
+                <PathwayPage />
               </RequireAuth>
             }
           />
@@ -188,6 +222,14 @@ export default function App() {
             element={
               <RequireAdmin>
                 <AdminSyllabusPage />
+              </RequireAdmin>
+            }
+          />
+          <Route
+            path="/admin/content"
+            element={
+              <RequireAdmin>
+                <AdminPathwayContentPage />
               </RequireAdmin>
             }
           />

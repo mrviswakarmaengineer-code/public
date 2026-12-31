@@ -94,13 +94,13 @@ export const HomePage: React.FC = () => {
           />
         </section>
 
-        {/* Academic Level Selection + Matching Right Side Image */}
+        {/* Academic Level Selection */}
         <section className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14">
           <h2 className="font-display text-xl sm:text-2xl font-bold text-[#102A43] mb-6">
             Academic Level
           </h2>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-stretch">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
             {/* School Students Panel */}
             <div className="bg-white border border-slate-200 rounded-lg p-6 flex flex-col justify-between">
               <div>
@@ -151,14 +151,6 @@ export const HomePage: React.FC = () => {
                   <ArrowRight className="w-4 h-4 shrink-0" />
                 </Link>
               </div>
-            </div>
-
-            <div className="relative rounded-lg overflow-hidden border border-slate-200 bg-[#102A43] h-[300px] md:h-auto">
-              <img
-                src="/assets/aistudio/image_05165711.png"
-                alt="Children standing together by the garden pond"
-                className="w-full h-full md:absolute md:inset-0 object-cover object-[center_22%]"
-              />
             </div>
           </div>
         </section>

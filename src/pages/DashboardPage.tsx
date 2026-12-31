@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { AppShell } from '../components/AppShell';
 import { MathText } from '../components/MathText';
+import { PathwayCards } from '../components/PathwayCards';
 import { useAuth } from '../context/AuthContext';
 import { authFetch } from '../lib/firebase';
 import { CATEGORY_LABELS, type ExamCategory } from '../types';
@@ -83,6 +84,7 @@ interface DashboardData {
     link: string | null;
     createdAt: string;
   }>;
+  warnings?: string[];
 }
 
 interface DailyQuestion {
@@ -98,7 +100,7 @@ interface DailyQuestion {
 }
 
 export const DashboardPage: React.FC = () => {
-  const { profile } = useAuth();
+  const { firebaseUser, profile, error: authError, refreshProfile } = useAuth();
   const navigate = useNavigate();
   const [data, setData] = useState<DashboardData | null>(null);
   const [daily, setDaily] = useState<DailyQuestion | null>(null);
@@ -113,28 +115,57 @@ export const DashboardPage: React.FC = () => {
   const [checkingDaily, setCheckingDaily] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    Promise.all([
-      authFetch('/api/dashboard').then(async (r) => {
-        if (!r.ok) throw new Error('Unable to load dashboard.');
-        return r.json();
-      }),
-      fetch(`/api/daily-question${profile?.grade ? `?grade=${profile.grade}` : ''}`).then((r) =>
-        r.ok ? r.json() : { question: null }
-      ),
-    ])
+    setError(null);
+
+    const loadDashboard = authFetch('/api/dashboard').then(async (r) => {
+      const payload = await r.json().catch(() => null);
+      if (!r.ok) {
+        const serverMsg =
+          payload && typeof payload.error === 'string' && payload.error.trim().length > 0
+            ? payload.error
+            : null;
+        if (r.status === 401) {
+          throw new Error(serverMsg || 'Your session expired. Please sign in again.');
+        }
+        if (r.status >= 502 && r.status <= 504) {
+          throw new Error('The server is temporarily unavailable. Please try again shortly.');
+        }
+        throw new Error(serverMsg || `Unable to load dashboard (HTTP ${r.status}).`);
+      }
+      if (!payload) {
+        throw new Error('Received an unexpected empty response from the server.');
+      }
+      return payload as DashboardData;
+    });
+
+    // Optional daily question request must never cause the dashboard to fail
+    const loadDaily = fetch(
+      `/api/daily-question${profile?.grade ? `?grade=${profile.grade}` : ''}`
+    )
+      .then((r) => (r.ok ? r.json() : { question: null }))
+      .catch(() => ({ question: null }));
+
+    Promise.all([loadDashboard, loadDaily])
       .then(([dash, qod]) => {
         if (active) {
           setData(dash);
-          setDaily(qod.question ?? null);
+          setDaily(qod?.question ?? null);
           setError(null);
         }
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Load failed.');
+        if (active) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to connect to the server. Please check your connection and try again.'
+          );
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -143,7 +174,14 @@ export const DashboardPage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [profile?.grade]);
+  }, [firebaseUser?.uid, profile?.grade, reloadKey]);
+
+  const handleRetry = async () => {
+    if (!profile && firebaseUser) {
+      await refreshProfile();
+    }
+    setReloadKey((k) => k + 1);
+  };
 
   const checkDaily = async () => {
     if (!daily) return;
@@ -180,10 +218,10 @@ export const DashboardPage: React.FC = () => {
   return (
     <AppShell
       mode="student"
-      title={`Hello, ${profile?.fullName?.split(' ')[0] || 'Student'}`}
+      title={`Hello, ${profile?.fullName?.split(' ')[0] || firebaseUser?.displayName?.split(' ')[0] || 'Student'}`}
       subtitle={
         profile?.grade
-          ? `Selected Grade: Grade ${profile.grade}`
+          ? `Selected Grade: ${Number(profile.grade) === 11 || Number(profile.grade) === 12 ? `Class ${profile.grade}` : `Grade ${profile.grade}`}`
           : 'No grade selected yet'
       }
       actions={
@@ -195,7 +233,11 @@ export const DashboardPage: React.FC = () => {
             Create Custom Exam
           </Link>
           <Link
-            to={profile?.grade ? `/exams?level=school&grade=${profile.grade}` : '/exams/select-grade?level=school'}
+            to={
+              profile?.grade
+                ? `/exams?level=${Number(profile.grade) === 11 || Number(profile.grade) === 12 ? 'intermediate' : 'school'}&grade=${profile.grade}`
+                : '/exams/select-grade?level=school'
+            }
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors whitespace-nowrap"
           >
             <PlayCircle className="w-4 h-4" />
@@ -205,14 +247,30 @@ export const DashboardPage: React.FC = () => {
         </div>
       }
     >
-      {error && (
-        <div className="mb-6 flex items-start gap-2.5 p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-[#DC2626]">
-          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
-          <span>{error}</span>
+      {(error || (!profile && authError)) && (
+        <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-red-50 border border-red-200 text-sm text-[#DC2626]">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+            <span>{error || authError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleRetry}
+            className="inline-flex items-center justify-center px-3.5 py-1.5 text-xs font-semibold text-[#DC2626] bg-white border border-red-200 hover:bg-red-100 rounded-lg whitespace-nowrap shrink-0 self-start sm:self-center"
+          >
+            Try Again
+          </button>
         </div>
       )}
 
-      {!profile?.grade && (
+      {data?.warnings && data.warnings.length > 0 && (
+        <div className="mb-6 flex items-start gap-2.5 p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{data.warnings.join(' ')}</span>
+        </div>
+      )}
+
+      {!profile?.grade && !error && (profile || !authError) && (
         <div className="mb-6 bg-[#102A43] text-white rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="font-display text-base font-bold text-white">
@@ -230,6 +288,8 @@ export const DashboardPage: React.FC = () => {
           </Link>
         </div>
       )}
+
+      <PathwayCards />
 
       {loading ? (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">

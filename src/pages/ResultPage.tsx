@@ -73,7 +73,7 @@ interface ResultPayload {
     difficulty: string;
     prompt: string;
     imageUrl?: string | null;
-    options: Array<{ optionKey: string; optionText: string }>;
+    options: Array<{ optionKey: string; optionText: string; imageUrl?: string | null }>;
     studentSelectedOptionKeys: string[];
     studentNumericalAnswer: string | null;
     timeSpentSeconds: number;
@@ -391,6 +391,16 @@ export const ResultPage: React.FC = () => {
                         <MathText text={q.prompt} />
                       </div>
 
+                      {q.imageUrl && (
+                        <figure className="rounded-lg border border-slate-200 bg-slate-50 p-3 inline-block max-w-full">
+                          <img
+                            src={q.imageUrl}
+                            alt={`Diagram for question ${q.order}`}
+                            className="max-h-64 max-w-full object-contain rounded"
+                          />
+                        </figure>
+                      )}
+
                       {q.questionType === 'numerical' ? (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                           <div className="p-3 rounded-lg bg-[#F4F7FB] border border-slate-200">
@@ -421,7 +431,16 @@ export const ResultPage: React.FC = () => {
                               >
                                 <div className="flex items-start gap-2.5">
                                   <span className="font-mono font-bold text-xs mt-0.5">{opt.optionKey}.</span>
-                                  <MathText text={opt.optionText} />
+                                  <div className="space-y-1.5">
+                                    <MathText text={opt.optionText} />
+                                    {opt.imageUrl && (
+                                      <img
+                                        src={opt.imageUrl}
+                                        alt={`Option ${opt.optionKey}`}
+                                        className="max-h-24 object-contain rounded border border-slate-200 bg-white p-1"
+                                      />
+                                    )}
+                                  </div>
                                 </div>
                                 <span className="text-[11px] font-medium shrink-0">
                                   {isRight && isStudentPick

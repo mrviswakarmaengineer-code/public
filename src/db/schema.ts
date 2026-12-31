@@ -522,6 +522,141 @@ export const platformSettings = pgTable('platform_settings', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+// Unified Pathway Learning Mode & Shortcuts Library Tables
+export const learningLessons = pgTable(
+  'learning_lessons',
+  {
+    id: serial('id').primaryKey(),
+    pathwayKey: text('pathway_key').notNull(), // 'dav-olympiad-6' | 'dav-olympiad-9' | 'jee-main' | 'jee-advanced'
+    subjectName: text('subject_name').notNull(),
+    chapterName: text('chapter_name').notNull(),
+    topicName: text('topic_name').notNull(),
+    title: text('title').notNull(),
+    difficulty: text('difficulty').notNull().default('medium'), // 'easy' | 'medium' | 'hard'
+    summary: text('summary').default(''),
+    conceptExplanation: text('concept_explanation').notNull(),
+    definitionsAndFormulas: jsonb('definitions_and_formulas')
+      .$type<Array<{ term: string; detail: string }>>()
+      .default([])
+      .notNull(),
+    solvedExamples: jsonb('solved_examples')
+      .$type<Array<{ problem: string; steps: string; answer: string }>>()
+      .default([])
+      .notNull(),
+    diagramUrl: text('diagram_url').default(''),
+    diagramCaption: text('diagram_caption').default(''),
+    conceptualQuestions: jsonb('conceptual_questions')
+      .$type<
+        Array<{
+          question: string;
+          options: string[];
+          correctAnswer: string;
+          explanation: string;
+        }>
+      >()
+      .default([])
+      .notNull(),
+    revisionNotes: text('revision_notes').default(''),
+    displayOrder: integer('display_order').notNull().default(0),
+    isPublished: boolean('is_published').notNull().default(true),
+    createdBy: integer('created_by').references(() => profiles.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_lessons_pathway_subject').on(table.pathwayKey, table.subjectName, table.isPublished),
+  ]
+);
+
+export const lessonProgress = pgTable(
+  'lesson_progress',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => profiles.id, { onDelete: 'cascade' })
+      .notNull(),
+    lessonId: integer('lesson_id')
+      .references(() => learningLessons.id, { onDelete: 'cascade' })
+      .notNull(),
+    pathwayKey: text('pathway_key').notNull(),
+    isCompleted: boolean('is_completed').notNull().default(false),
+    completedAt: timestamp('completed_at'),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uniq_user_lesson_progress').on(table.userId, table.lessonId),
+    index('idx_lesson_progress_user_pathway').on(table.userId, table.pathwayKey),
+  ]
+);
+
+export const shortcuts = pgTable(
+  'shortcuts',
+  {
+    id: serial('id').primaryKey(),
+    pathwayKey: text('pathway_key').notNull(), // 'dav-olympiad-6' | 'dav-olympiad-9' | 'jee-main' | 'jee-advanced'
+    subjectName: text('subject_name').notNull(),
+    chapterName: text('chapter_name').notNull(),
+    topicName: text('topic_name').notNull(),
+    category: text('category').notNull(), // e.g. 'Surd Conjugates', 'Dimensional Analysis'
+    difficulty: text('difficulty').notNull().default('medium'), // 'easy' | 'medium' | 'hard'
+    title: text('title').notNull(),
+    applicableConcept: text('applicable_concept').notNull(),
+    conventionalMethod: text('conventional_method').notNull(),
+    shortcutTechnique: text('shortcut_technique').notNull(),
+    formulaOrPrinciple: text('formula_or_principle').notNull(),
+    stepByStepExplanation: text('step_by_step_explanation').notNull(),
+    solvedExample: text('solved_example').notNull(),
+    practiceQuestions: jsonb('practice_questions')
+      .$type<
+        Array<{
+          prompt: string;
+          options: string[];
+          correctAnswer: string;
+          explanation: string;
+        }>
+      >()
+      .default([])
+      .notNull(),
+    commonMistakes: text('common_mistakes').notNull(),
+    whenApplicable: text('when_applicable').notNull(),
+    whenNotApplicable: text('when_not_applicable').notNull(),
+    displayOrder: integer('display_order').notNull().default(0),
+    isPublished: boolean('is_published').notNull().default(true),
+    createdBy: integer('created_by').references(() => profiles.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_shortcuts_pathway_subject').on(
+      table.pathwayKey,
+      table.subjectName,
+      table.isPublished
+    ),
+  ]
+);
+
+export const shortcutProgress = pgTable(
+  'shortcut_progress',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => profiles.id, { onDelete: 'cascade' })
+      .notNull(),
+    shortcutId: integer('shortcut_id')
+      .references(() => shortcuts.id, { onDelete: 'cascade' })
+      .notNull(),
+    pathwayKey: text('pathway_key').notNull(),
+    isMastered: boolean('is_mastered').notNull().default(false),
+    practiceScore: integer('practice_score').notNull().default(0),
+    practiceTotal: integer('practice_total').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uniq_user_shortcut_progress').on(table.userId, table.shortcutId),
+    index('idx_shortcut_progress_user_pathway').on(table.userId, table.pathwayKey),
+  ]
+);
+
 // Relations
 export const subjectsRelations = relations(subjects, ({ many }) => ({
   chapters: many(chapters),

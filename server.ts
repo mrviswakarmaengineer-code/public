@@ -7,6 +7,7 @@ import { studentRouter } from './src/server/routes/student.ts';
 import { adminRouter } from './src/server/routes/admin.ts';
 import { adminSyllabusRouter, studentSyllabusRouter } from './src/server/routes/syllabus.ts';
 import { adminMonitoringRouter, monitoringRouter } from './src/server/routes/monitoring.ts';
+import { adminPathwaysRouter, studentPathwaysRouter } from './src/server/routes/pathways.ts';
 
 dotenv.config();
 
@@ -25,9 +26,11 @@ async function startServer() {
 
   app.use('/api/admin', adminMonitoringRouter);
   app.use('/api/admin', adminSyllabusRouter);
+  app.use('/api/admin', adminPathwaysRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/syllabus', studentSyllabusRouter);
   app.use('/api', monitoringRouter);
+  app.use('/api', studentPathwaysRouter);
   app.use('/api', studentRouter);
 
   const isProd = process.env['NODE_ENV'] === 'production';

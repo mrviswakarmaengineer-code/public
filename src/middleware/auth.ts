@@ -95,14 +95,24 @@ export const requireAuth = async (
     return;
   }
 
+  let decoded: DecodedIdToken;
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    req.user = decoded;
-    req.profile = await syncProfileFromToken(decoded);
-    next();
+    decoded = await adminAuth.verifyIdToken(token);
   } catch (error) {
     console.error('Token verification error:', error);
     res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+    return;
+  }
+
+  req.user = decoded;
+  try {
+    req.profile = await syncProfileFromToken(decoded);
+    next();
+  } catch (error) {
+    console.error('Account profile sync error:', error);
+    res.status(503).json({
+      error: 'Unable to load your student profile from the database right now. Please try again shortly.',
+    });
   }
 };
 

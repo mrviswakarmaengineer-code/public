@@ -344,9 +344,16 @@ studentRouter.post('/admin/bootstrap', requireAuth, async (req: AuthRequest, res
 // Student Dashboard aggregation (strictly real DB records, no fabricated stats)
 studentRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
   try {
-    await ensureCurriculumSeeded();
     const userId = req.profile!.id;
     const gradeFilter = req.profile!.grade;
+    const warnings: string[] = [];
+
+    try {
+      await ensureCurriculumSeeded();
+    } catch (seedErr) {
+      console.error('Dashboard curriculum check warning:', seedErr);
+      warnings.push('Curriculum check could not finish; some test listings may be delayed.');
+    }
 
     const myResults = await db
       .select({
@@ -363,29 +370,47 @@ studentRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(results.userId, userId))
       .orderBy(desc(results.gradedAt));
 
-    const activeAttempts = await db
-      .select({
-        id: attempts.id,
-        examId: attempts.examId,
-        examTitle: exams.title,
-        mode: attempts.mode,
-        startedAt: attempts.startedAt,
-        endsAt: attempts.endsAt,
-      })
-      .from(attempts)
-      .innerJoin(exams, eq(attempts.examId, exams.id))
-      .where(and(eq(attempts.userId, userId), eq(attempts.status, 'in_progress')))
-      .orderBy(desc(attempts.startedAt));
+    const stillActive: Array<{
+      id: string;
+      examId: number;
+      examTitle: string;
+      mode: string;
+      startedAt: Date;
+      endsAt: Date;
+    }> = [];
 
-    // Auto-grade any expired active timed attempts
-    const now = new Date();
-    const stillActive = [];
-    for (const att of activeAttempts) {
-      if (att.mode === 'timed' && now >= new Date(att.endsAt)) {
-        await gradeAndFinalizeAttempt(att.id, 'auto_submitted');
-      } else {
-        stillActive.push(att);
+    try {
+      const activeAttempts = await db
+        .select({
+          id: attempts.id,
+          examId: attempts.examId,
+          examTitle: exams.title,
+          mode: attempts.mode,
+          startedAt: attempts.startedAt,
+          endsAt: attempts.endsAt,
+        })
+        .from(attempts)
+        .innerJoin(exams, eq(attempts.examId, exams.id))
+        .where(and(eq(attempts.userId, userId), eq(attempts.status, 'in_progress')))
+        .orderBy(desc(attempts.startedAt));
+
+      // Auto-grade any expired active timed attempts without crashing the dashboard
+      const now = new Date();
+      for (const att of activeAttempts) {
+        if (att.mode === 'timed' && att.endsAt && now >= new Date(att.endsAt)) {
+          try {
+            await gradeAndFinalizeAttempt(att.id, 'auto_submitted');
+          } catch (gradeErr) {
+            console.error(`Auto-grade failed for expired attempt ${att.id}:`, gradeErr);
+            warnings.push('An expired examination could not be auto-submitted yet.');
+          }
+        } else {
+          stillActive.push(att);
+        }
       }
+    } catch (attErr) {
+      console.error('Dashboard activeAttempts query failed:', attErr);
+      warnings.push('In-progress examinations could not be loaded right now.');
     }
 
     const totalTests = myResults.length;
@@ -415,7 +440,11 @@ studentRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
     >();
 
     for (const row of myResults) {
-      for (const s of row.result.subjectBreakdown ?? []) {
+      const subList = Array.isArray(row.result.subjectBreakdown)
+        ? row.result.subjectBreakdown
+        : [];
+      for (const s of subList) {
+        if (!s || !s.subjectName) continue;
         const cur = subjectAgg.get(s.subjectName) ?? {
           subject: s.subjectName,
           marksObtained: 0,
@@ -423,13 +452,18 @@ studentRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
           correct: 0,
           incorrect: 0,
         };
-        cur.marksObtained += s.marksObtained;
-        cur.totalMarks += s.totalMarks;
-        cur.correct += s.correct;
-        cur.incorrect += s.incorrect;
+        cur.marksObtained += Number(s.marksObtained) || 0;
+        cur.totalMarks += Number(s.totalMarks) || 0;
+        cur.correct += Number(s.correct) || 0;
+        cur.incorrect += Number(s.incorrect) || 0;
         subjectAgg.set(s.subjectName, cur);
       }
-      for (const t of row.result.topicBreakdown ?? []) {
+
+      const topicList = Array.isArray(row.result.topicBreakdown)
+        ? row.result.topicBreakdown
+        : [];
+      for (const t of topicList) {
+        if (!t || !t.subjectName || !t.topic) continue;
         const key = `${t.subjectName}::${t.topic}`;
         const cur = topicAgg.get(key) ?? {
           topic: t.topic,
@@ -438,9 +472,9 @@ studentRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
           incorrect: 0,
           total: 0,
         };
-        cur.correct += t.correct;
-        cur.incorrect += t.incorrect;
-        cur.total += t.total;
+        cur.correct += Number(t.correct) || 0;
+        cur.incorrect += Number(t.incorrect) || 0;
+        cur.total += Number(t.total) || 0;
         topicAgg.set(key, cur);
       }
     }
@@ -467,42 +501,70 @@ studentRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
       .sort((a, b) => a.accuracy - b.accuracy)
       .slice(0, 5);
 
-    const availableExams = await db
-      .select({
-        id: exams.id,
-        title: exams.title,
-        grade: exams.grade,
-        category: exams.category,
-        examType: exams.examType,
-        durationMinutes: exams.durationMinutes,
-        totalMarks: exams.totalMarks,
-        totalQuestions: exams.totalQuestions,
-        isDailyChallenge: exams.isDailyChallenge,
-      })
-      .from(exams)
-      .where(
-        gradeFilter && [6, 9, 11, 12].includes(gradeFilter)
-          ? and(
-              eq(exams.isPublished, true),
-              eq(exams.isCustomGenerated, false),
-              eq(exams.grade, gradeFilter)
-            )
-          : and(eq(exams.isPublished, true), eq(exams.isCustomGenerated, false))
-      )
-      .orderBy(desc(exams.isDailyChallenge), desc(exams.createdAt))
-      .limit(8);
+    let availableExams: Array<{
+      id: number;
+      title: string;
+      grade: number;
+      category: string;
+      examType: string;
+      durationMinutes: number;
+      totalMarks: number;
+      totalQuestions: number;
+      isDailyChallenge: boolean;
+    }> = [];
+    try {
+      availableExams = await db
+        .select({
+          id: exams.id,
+          title: exams.title,
+          grade: exams.grade,
+          category: exams.category,
+          examType: exams.examType,
+          durationMinutes: exams.durationMinutes,
+          totalMarks: exams.totalMarks,
+          totalQuestions: exams.totalQuestions,
+          isDailyChallenge: exams.isDailyChallenge,
+        })
+        .from(exams)
+        .where(
+          gradeFilter && [6, 9, 11, 12].includes(gradeFilter)
+            ? and(
+                eq(exams.isPublished, true),
+                eq(exams.isCustomGenerated, false),
+                eq(exams.grade, gradeFilter)
+              )
+            : and(eq(exams.isPublished, true), eq(exams.isCustomGenerated, false))
+        )
+        .orderBy(desc(exams.isDailyChallenge), desc(exams.createdAt))
+        .limit(8);
+    } catch (examErr) {
+      console.error('Dashboard availableExams query failed:', examErr);
+      warnings.push('Available mock tests could not be loaded right now.');
+    }
 
-    const notifRows = await db
-      .select()
-      .from(notifications)
-      .where(or(eq(notifications.userId, userId), isNull(notifications.userId)))
-      .orderBy(desc(notifications.createdAt))
-      .limit(8);
+    let notifRows: Array<typeof notifications.$inferSelect> = [];
+    try {
+      notifRows = await db
+        .select()
+        .from(notifications)
+        .where(or(eq(notifications.userId, userId), isNull(notifications.userId)))
+        .orderBy(desc(notifications.createdAt))
+        .limit(8);
+    } catch (notifErr) {
+      console.error('Dashboard notifications query failed:', notifErr);
+      warnings.push('Notifications could not be loaded right now.');
+    }
 
-    const [bookmarkCountRow] = await db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(bookmarks)
-      .where(eq(bookmarks.userId, userId));
+    let bookmarksCount = 0;
+    try {
+      const [bookmarkCountRow] = await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(bookmarks)
+        .where(eq(bookmarks.userId, userId));
+      bookmarksCount = bookmarkCountRow?.count ?? 0;
+    } catch (bmErr) {
+      console.error('Dashboard bookmarks count query failed:', bmErr);
+    }
 
     res.json({
       stats: {
@@ -510,7 +572,7 @@ studentRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
         highestScore,
         avgScore,
         accuracy,
-        bookmarksCount: bookmarkCountRow?.count ?? 0,
+        bookmarksCount,
       },
       activeAttempts: stillActive,
       recentTests: myResults.slice(0, 6).map((r) => ({
@@ -528,10 +590,13 @@ studentRouter.get('/dashboard', requireAuth, async (req: AuthRequest, res) => {
       weakTopics,
       availableExams,
       notifications: notifRows,
+      warnings,
     });
   } catch (error) {
     console.error('Failed to load dashboard:', error);
-    res.status(500).json({ error: 'Unable to load dashboard analytics.' });
+    res.status(500).json({
+      error: 'Unable to load dashboard analytics from the database. Please try again shortly.',
+    });
   }
 });
 
