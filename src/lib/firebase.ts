@@ -28,7 +28,14 @@ export const registerWithEmail = async (email: string, password: string, fullNam
 };
 export const resetPasswordEmail = (email: string) => sendPasswordResetEmail(auth, email);
 export const logOut = () => signOut(auth);
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || ''
+).replace(/\/+$/, '');
+const requestUrl = (input: string): string => {
+  if (/^https?:\/\//i.test(input)) return input;
 
+  return `${API_BASE_URL}${input.startsWith('/') ? input : `/${input}`}`;
+};
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   await auth.authStateReady();
   const user = auth.currentUser;
@@ -43,7 +50,7 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     if (typeof init.body === 'string' && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
-    return fetch(input, { ...init, headers });
+    return fetch(requestUrl(input), { ...init, headers });
   };
 
   const firstRes = await doFetch(false);
